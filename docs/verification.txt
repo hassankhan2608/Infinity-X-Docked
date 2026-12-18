@@ -173,6 +173,18 @@ Optional app / GMS extra cleanup (2026-12-18)
 - Live recreate applied the list to both A17 containers; 0 crashes; both
   verify-adb PASS; Launcher3 foreground; Play Store UnauthenticatedMainActivity
   launches (TotalTime 914ms) after cleanup; home layout/screenshot intact.
-- GApps settled RSS improved from ~2.0 GiB to ~1.585 GiB after cleanup
-  (1.705 GiB with Play Store open), 1748 pids, idle CPU 0.71%; vanilla 1.36 GiB
-  and 2.53% during probe. Display still 1080x2410 @ 30 Hz; c2 poolmask 327680.
+ - GApps settled RSS improved from ~2.0 GiB to ~1.585 GiB after cleanup
+   (1.705 GiB with Play Store open), 1748 pids, idle CPU 0.71%; vanilla 1.36 GiB
+   and 2.53% during probe. Display still 1080x2410 @ 30 Hz; c2 poolmask 327680.
+
+GitHub Actions / GHCR publishing (2026-12-18)
+- Public repository: https://github.com/hassankhan2608/Infinity-X-Docked
+  (visibility PUBLIC, main branch).
+- Workflow .github/workflows/build-images.yml on ubuntu-24.04-arm completed
+  run 50283752708 successfully: Build vanilla 10m10s, Build gapps 14m18s.
+- Published public GHCR images under ghcr.io/hassankhan2608/infinity-x-docked:
+  tags 17-vanilla, 17-gapps, 17-vanilla-133befe, 17-gapps-133befe.
+  Anonymous registry manifest pull returned HTTP 200 for both tags.
+- Registry manifests: linux/arm64, Entrypoint [/system/bin/infinity-entrypoint],
+  single layer; compressed layer sizes 1,480,315,260 bytes (vanilla) and
+  2,170,468,947 bytes (gapps).
