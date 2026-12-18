@@ -70,6 +70,27 @@ docker run -d --name infinity-x-17-vanilla --restart unless-stopped \
   infinity-x-docked:17-vanilla
 ```
 
+## GitHub Actions and GHCR
+
+`.github/workflows/build-images.yml` builds both ARM64 images on GitHub's
+`ubuntu-24.04-arm` runner (on pushes to `main` and manual dispatch) and pushes:
+
+- `ghcr.io/hassankhan2608/infinity-x-docked:17-vanilla`
+- `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps`
+
+Each build also pushes a short-commit tag, e.g.
+`ghcr.io/hassankhan2608/infinity-x-docked:17-vanilla-<sha>`. The workflow uses
+`GITHUB_TOKEN` (no extra PAT) with `packages: write`, frees the runner disk before
+building, removes intermediate GSI/base artifacts between phases, and builds the
+two variants as a parallel matrix.
+
+```bash
+docker pull ghcr.io/hassankhan2608/infinity-x-docked:17-vanilla
+docker pull ghcr.io/hassankhan2608/infinity-x-docked:17-gapps
+```
+
+The repository must remain public for free standard ARM64 GitHub-hosted runners.
+
 ## Dokploy
 
 The live VPS deploys all three Android containers in the existing Dokploy Compose app

@@ -1,0 +1,128 @@
+name: Build Android images
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.flavor }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: vanilla
+            tag: 17-vanilla
+          - flavor: gapps
+            tag: 17-gapps
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: true
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm busybox-static patchelf zstd e2fsprogs cpio \
+            openjdk-17-jre-headless curl xz-utils
+          k=$(uname -r)
+          if [ ! -e "/boot/vmlinuz-$k" ] || ! modinfo binder_linux >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$k" \
+              || sudo apt-get install -y --no-install-recommends linux-modules-extra-azure || true
+          fi
+          if [ ! -e "/boot/vmlinuz-$k" ]; then
+            sudo apt-get install -y --no-install-recommends "linux-image-$k" \
+              || sudo apt-get install -y --no-install-recommends "linux-image-unsigned-$k" \
+              || sudo apt-get install -y --no-install-recommends linux-image-azure || true
+          fi
+          ls -l "/boot/vmlinuz-$k"
+          modinfo -n binder_linux
+          df -h /
+
+      - name: Prepare ${{ matrix.flavor }}
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+        run: |
+          set -euo pipefail
+          ./prepare "$FLAVOR"
+          if [ "$FLAVOR" = vanilla ]; then out=artifacts; else out="artifacts/$FLAVOR"; fi
+          rm -f "$out/$FLAVOR.img.xz" "$out/vm/base.tar"
+          sudo docker image prune -af || true
+          df -h /
+
+      - name: Assemble ${{ matrix.flavor }}
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+        run: |
+          set -euo pipefail
+          ./assemble "$FLAVOR"
+          if [ "$FLAVOR" = vanilla ]; then out=artifacts; else out="artifacts/$FLAVOR"; fi
+          rm -f "$out/$FLAVOR.img"
+          df -h /
+
+      - name: Package ${{ matrix.flavor }}
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+        run: |
+          set -euo pipefail
+          ./package "$FLAVOR"
+          sudo docker image inspect "infinity-x-docked:17-$FLAVOR" \
+            --format '{{.Os}}/{{.Architecture}} {{.Size}} {{json .Config.Entrypoint}}'
+          df -h /
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Push ${{ matrix.tag }} to GHCR
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          set -euo pipefail
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/$owner/infinity-x-docked:$TAG"
+          sha_image="ghcr.io/$owner/infinity-x-docked:$TAG-${GITHUB_SHA::7}"
+          docker tag "infinity-x-docked:17-$FLAVOR" "$image"
+          docker tag "infinity-x-docked:17-$FLAVOR" "$sha_image"
+          docker push "$image"
+          docker push "$sha_image"
+          {
+            echo "### ${{ matrix.flavor }} image"
+            echo ""
+            echo "- \`$image\`"
+            echo "- \`$sha_image\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io || true
