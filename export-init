@@ -1,0 +1,22 @@
+#!/bin/busybox sh
+set -e
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+exec </dev/console >/dev/console 2>&1
+trap 'poweroff -f' EXIT
+insmod /overlay.ko
+mount -t ext4 -o ro,noload /dev/vda /lower
+mkdir /rw/upper /rw/work
+mount -t overlay overlay -o lowerdir=/lower,upperdir=/rw/upper,workdir=/rw/work /root
+tar -xf /port.tar -C /root
+cd /root
+mkdir -p ipc tmp data
+test -x system/bin/init
+test -x vendor/bin/binder_alloc
+grep -q '^ro.product.odm.model=Pixel 11 Pro$' vendor/odm/etc/build.prop
+tar --numeric-owner -cf /dev/vdb .
+sync
+echo INFINITY_EXPORT_COMPLETE

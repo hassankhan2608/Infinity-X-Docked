@@ -1,0 +1,178 @@
+Infinity-X-Docked verification
+Host: LuxCyberVerse 100.111.110.89, Ubuntu 24.04.5, Linux 7.0.0-1020-oracle aarch64
+Date: 2026-12-17
+
+Final images
+- infinity-x-docked:17-vanilla  3.21 GB
+- infinity-x-docked:17-gapps    4.28 GB
+
+Vanilla (container infinity-x-17-vanilla, loopback ADB 127.0.0.1:5556)
+- Cold boot complete in 66s; restart boot complete in 37s.
+- sys.boot_completed=1; SurfaceFlinger, Zygote, SystemUI, Launcher3 running.
+- ro.product.model=Pixel 11 Pro
+- ro.build.fingerprint=google/grizzly/grizzly:17/CD1A.260714.001.A9/15938155:user/release-keys
+- ro.build.version.sdk=37; ro.infinity.build.version=Project_Infinity-X-4.3-gsi-05.12.2026
+- Authenticated ADB with /data/misc/adb/adb_keys (system:shell, 0640).
+- verify-adb vanilla: PASS, foreground QuickstepLauncher, screenshot artifacts/display.png.
+- Container ping to 1.1.1.1: 0% loss.
+- No GMS/Play packages. Crash buffer count: 0.
+
+GApps (container infinity-x-17-gapps, loopback ADB 127.0.0.1:5557)
+- Fresh /data volume: boot complete in ~160s, then verify-adb gapps PASS on Launcher3
+  with no manual setup. Restart boot complete in 39s; verify-adb gapps PASS again.
+- sys.boot_completed=1; launcher foreground; ping 1.1.1.1: 0% loss.
+- Running stats after fresh boot: pids 2310 (limit 4096), memory 2.868 GiB (limit 8 GiB).
+- Crash buffer count: 0 after fresh boot and after restart.
+- Packages: com.google.android.gms, com.android.vending, com.google.android.as present;
+  com.google.android.as.oss (Astrea) absent.
+- First-boot provisioning sets device_provisioned=1, disables both Setup Wizard packages,
+  and starts HOME; infinity-net policy rule 30000 lookup 1002 present.
+- Fixes validated: --pids-limit 4096/--memory default 8g for GApps, Astrea APK removed by
+  assemble gapps, and headless provisioning in infinity-net.sh.
+
+Release/security checks
+- Published ports are loopback only:
+  127.0.0.1:5556->5555/tcp, 127.0.0.1:5557->5555/tcp.
+- /proc/sysrq-trigger inside both containers is /dev/null (char 1,3) via the init guard.
+- /data is the declared Docker volume; no host root or host device mounts.
+- ADB accepts the mounted public key; ro.adb.secure=1.
+- Pixel 11 Pro model/fingerprint is a compatibility test profile, not hardware-backed
+  attestation or a Pixel vendor image.
+
+Dokploy Compose deployment (hobby-android-ckrxkx / application Android)
+- Added infinity-vanilla and infinity-gapps to the existing A16 Compose YAML, with A16
+  redroid unchanged. Compose-managed volumes:
+  hobby-android-ckrxkx_infinity_vanilla_data, hobby-android-ckrxkx_infinity_gapps_data.
+- Compose config validation passed; Dokploy DB compose record updated to match the YAML.
+- Fresh Compose boot completed for both A17 variants; verify-adb vanilla and gapps PASS.
+- Shared ws-scrcpy ADB_CONNECT:
+  redroid:5555,infinity-vanilla:5555,infinity-gapps:5555
+  adb devices inside ws-scrcpy lists all three as device.
+- Each device has ws-scrcpy app_process server running and listening on 8886:
+  infinity-vanilla pid 4105, infinity-gapps pid 6914, redroid pid 35644.
+- Web endpoint https://android.luxcyberverse.dpdns.org: 200 with basic auth, 401 without.
+- All three devices report boot_completed=1 and Launcher3 foreground:
+  redroid, infinity-vanilla, infinity-gapps.
+
+Navigation default and performance pass (2026-12-18)
+- Originally both A17 images used gesture navigation (`navigation_mode=2` and
+  `com.android.internal.systemui.navbar.gestural`).
+- Updated `infinity-net.sh` to enable
+  `com.android.internal.systemui.navbar.threebutton` and set `navigation_mode=0`
+  once per fresh `/data` volume (marker `/data/misc/infinity-nav-initialized`).
+- Updated both running images with the new script; simulated a fresh volume by
+  switching back to gesture mode and removing the marker, then recreating both
+  Compose containers. Both came up in 51s with `navigation_mode=0`, threebutton
+  overlay enabled, marker present, and network rule 30000 present.
+- Visual screenshots confirm Back / Home / Recents buttons on both A17 variants.
+- Restart verification: both containers completed restart in 54s with 3-button
+  navigation preserved.
+- App launch tests: cold Settings 1.48s vanilla / 1.61s GApps; warm Settings
+  ~1.2s both; Play Store wait 183ms. Crash buffer count 0 on both.
+- Frame stats during cold app transition: ~30% janky frames, 50th percentile
+  133-150ms, 90th 850-3100ms. This is software guest rendering plus shared VPS
+  CPU load (host 4 cores, load average 6-10 during tests), not a hardware phone
+  GPU. Functional for headless/API workloads; not phone-level smooth for
+  animations/games. A custom ROM build would not remove the software-GPU limit.
+- ws-scrcpy still lists all three devices and each A17 has app_process listening
+  on 8886; HTTPS endpoint remains 200 with basic auth.
+- Source `infinity-net.sh`, README, and image script updated; live image tags
+  were updated with the new script layer (future `assemble`/`package` includes it).
+
+A17 CpuTracker busy-loop diagnosis/fix (2026-12-18, host uptime ~5d 23h)
+- Before fix: system_server CpuTracker thread ~100% of a core on both A17
+  containers (container CPU 100-217%); A16 redroid16 idle (~1% CPU).
+  dumpsys cpuinfo unavailable (no cpuinfo service). Java stack:
+  AppProfiler.updateCpuStatsNow:2103 / ProcessCpuThread.run:2265.
+- Root cause: Infinity-X Android 17 services.jar has MONITOR_CPU_USAGE=false
+  compiled out, so mLastCpuTime stays 0; after 0x0FFFFFFF ms (~74.57h) host
+  uptime, ProcessCpuThread's wait delay is negative and spins.
+- Fix: patched services.jar classes.dex AppProfiler.updateCpuStatsNow to call
+  mLastCpuTime.set(SystemClock.uptimeMillis()). Added patch-appprofiler.sh;
+  prepare downloads smali/baksmali tools; assemble applies the patch and
+  overlays the patched services.jar. Live 17-vanilla and 17-gapps image tags
+  updated with patched jars (hashes 23f4ca190afbd07b / 5ebf998e1aef9916).
+- After fix + Compose force-recreate: boot 48s; container idle CPU 0.20% /
+  0.26%; CpuTracker sleeping 0.0%; crash buffer 0; launcher foreground and
+  verify-adb PASS for both; 3-button navigation retained; network rule intact;
+  ws-scrcpy lists all three devices; web endpoint 200 with basic auth.
+- Cold Settings launch after fix: 1.45s vanilla / 1.61s GApps; 50th percentile
+  frames improved to 36ms/93ms; remaining jank is software guest rendering.
+
+Final compatibility / UI / profile pass (2026-12-18)
+- Root causes fixed:
+  1. A17 display active mode was 720x1280 @ 15 Hz (A16 was 60 Hz). Entrypoint now
+     defaults ro.boot.redroid_width=720, height=1280, dpi=320, fps=60 and compose
+     passes them explicitly. Verified activeMode 60.00 Hz both variants.
+  2. Fresh-volume apexd-bootstrap failed with loop device 141 because host-global
+     loop numbers exceeded /dev/block/loop0-127. Entrypoint now creates loop-control
+     and loop0-1023. Fresh-volume test booted in 56s.
+  3. Trust SELinux warning was visible and raced boot provisioning. infinity-net.sh
+     writes `settings put --lineage secure trust_warnings 4` and cancels alert via
+     `service call lineagetrust 2 i32 1` after a 4s grace. Fresh volume: no active
+     notifications, Launcher3 foreground, lock screen disabled, animations 0,
+     3-button navigation, crash buffer 0.
+- UI defaults applied on fresh volumes and live: 3-button nav, window/transition/
+  animator scales 0.0, disable_window_blurs=1, cmd window disable-blur true,
+  locksettings disabled true, stay_on_while_plugged_in=7, screen_off_timeout max.
+- Pixel 11 Pro profile patched across system/product/system_ext/vendor/odm/
+  vendor_dlkm build.prop: model Pixel 11 Pro, brand google, manufacturer Google,
+  device/name/board grizzly, first API 37, build ID/display ID CD1A.260714.001.A9,
+  incremental 15938155, description `grizzly-user 17 CD1A.260714.001.A9 15938155
+  release-keys`, all partition fingerprints google/grizzly/grizzly:17/CD1A...
+  Verified runtime props on both A17 variants.
+- SELinux: host kernel LSM excludes selinux; selinuxfs mount returns ENODEV;
+  getenforce Disabled on both. Trust warning suppressed; not SELinux enforcement.
+- GApps: Play Store launches (UnauthenticatedMainActivity), sign-in button opens
+  GMS MinuteMaidActivity, Chrome and Google app launch OK, crash buffer 0. GMS
+  26.49.34, Play Store 55.1.11-34. Sign-in flow not completed (no credentials).
+- Final live stack: 52s recreate boot, both Launcher3 foreground, no active
+  Trust notification, lockscreen disabled, animations 0, 3-button nav, 60 Hz,
+  verify-adb vanilla/gapps PASS, ws-scrcpy sees all three devices with servers
+  listening on 8886, web endpoint 200 with auth, redroid16 still up.
+- Final performance: cold Settings 1.48s vanilla / 1.69s GApps; 50th percentile
+  11-16ms, 90th 65-85ms (small sample); software SwiftShader + shared host load
+  remain the ceiling. Idle CPU after settle: ~0.9-1.2% vanilla, ~1.2% GApps.
+- Host uptime at final check: 6 days 1h (CpuTracker patch remains effective).
+
+Holtdroid renderer alignment (2026-12-18)
+- A16 reference container redroid16 (ghcr.io/holtdroid/holtdroid-redroid:16):
+  gpu_mode=guest, ro.hardware.egl=angle, ro.hardware.vulkan=pastel,
+  ro.hardware.gralloc=redroid, RenderEngine GLES:
+  "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 16.0.0)), SwiftShader driver-5.0.0)";
+  hwcomposer.redroid.so and gralloc.redroid.so identical to A17 vendor; boot CMD
+  1080x1920 dpi=420 fps=30; debug.stagefright.c2-poolmask=327680 through
+  Holtdroid's redroid.c2.sh; pm.dexopt.first-boot=skip.
+- A17 now aligned: gpu_mode=guest, same ANGLE/SwiftShader renderer and Redroid
+  gralloc/hwcomposer, default display 1080x2410 @ 420 dpi (Pixel 11 Pro stock
+  default render mode), fps=30 -> activeMode resolution=1080x2410 vsyncRate=30.00
+  Hz; Holtdroid redroid.c2.sh installed and sets debug.stagefright.c2-poolmask=
+  327680; debug.stagefright.ccodec=4 and c2inputsurface=-1.
+- A17 frame check at 1080x2410@30Hz (Settings cold launch + 4 scrolls):
+  TotalTime 1424ms, 75 frames, Janky 2 (2.67%, legacy 9.33%), p50 16ms,
+  p90 32ms, p95 46ms. Earlier 900x2008@60Hz: 7.14% janky (legacy 28.57%),
+  p50 13ms, p90 28ms. A16 Holtdroid same test (1080x1920, animations 1.0):
+  TotalTime 1040ms, 122 frames, 51.64% janky (legacy 93.44%), p50 42ms.
+- Both live A17 containers after Compose recreate: verify-adb vanilla/gapps
+  PASS, crash buffer 0, Launcher3 foreground, 3-button nav, animations 0,
+  crash buffer 0. GApps had transient GMS init spike (92% CPU) that settled to
+  0.41% CPU and 2.007 GiB / 8 GiB; vanilla 0.42% CPU and 1.472 GiB / 4 GiB;
+  redroid16 1.34% CPU and 1.14 GiB. ws-scrcpy lists all 3 devices as device.
+- Dokploy compose file and DB composeFile MD5 match:
+  165f73eb649744d29fe9e52236f5d97f. Backup of previous compose kept.
+
+Optional app / GMS extra cleanup (2026-12-18)
+- infinity-net.sh now disables non-essential apps once per volume via marker
+  /data/misc/infinity-apps-lean-v2:
+  common: Dialer, Messages, telecomui, cellbroadcastreceiver(.module),
+  smspush, bips, musicfx.
+  GApps extras: googlequicksearchbox, turbo, turboadapter, gms.location.history,
+  configupdater, partnersetup, settings.intelligence, gearhead, restore,
+  work.clouddpc, flipendo, aiwallpapers, emojiwallpaper, magicportrait, markup,
+  tag, as, wellbeing. Core GMS/Play/GSF/Chrome/Gboard/Launcher remain.
+- Live recreate applied the list to both A17 containers; 0 crashes; both
+  verify-adb PASS; Launcher3 foreground; Play Store UnauthenticatedMainActivity
+  launches (TotalTime 914ms) after cleanup; home layout/screenshot intact.
+- GApps settled RSS improved from ~2.0 GiB to ~1.585 GiB after cleanup
+  (1.705 GiB with Play Store open), 1748 pids, idle CPU 0.71%; vanilla 1.36 GiB
+  and 2.53% during probe. Display still 1080x2410 @ 30 Hz; c2 poolmask 327680.

@@ -1,0 +1,101 @@
+#!/system/bin/busybox sh
+# netd installs Android fwmark rules ending in an unreachable rule and does
+# not install a default rule for the container's unmarked Docker eth0 traffic.
+# Give unmarked traffic (adbd, ADB port forwarding) the same table netd uses
+# for the container's default network, if netd created one for eth0.
+BB=/system/bin/busybox
+# Default new data volumes to 3-button navigation and reduced UI effects once,
+# preserving later user changes.
+nav_marker=/data/misc/infinity-nav-initialized
+if [ ! -f "$nav_marker" ]; then
+ /system/bin/cmd overlay enable-exclusive --user 0 com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1 || true
+ /system/bin/settings put secure navigation_mode 0 >/dev/null 2>&1 || true
+ /system/bin/settings put global window_animation_scale 0.0 >/dev/null 2>&1 || true
+ /system/bin/settings put global transition_animation_scale 0.0 >/dev/null 2>&1 || true
+ /system/bin/settings put global animator_duration_scale 0.0 >/dev/null 2>&1 || true
+ /system/bin/settings put global disable_window_blurs 1 >/dev/null 2>&1 || true
+ /system/bin/cmd window disable-blur true >/dev/null 2>&1 || true
+ # SELinux warning is expected in a container; keep the Trust public-key
+ # warning but clear the SELinux bit in LineageSettings and cancel any alert
+ # already posted before this service ran.
+ /system/bin/settings put --lineage secure trust_warnings 4 >/dev/null 2>&1 || true
+ /system/bin/settings put global stay_on_while_plugged_in 7 >/dev/null 2>&1 || true
+ /system/bin/settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true
+ /system/bin/locksettings set-disabled true >/dev/null 2>&1 || true
+ /system/bin/input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+ /system/bin/input keyevent 82 >/dev/null 2>&1 || true
+ /system/bin/wm dismiss-keyguard >/dev/null 2>&1 || true
+ /system/bin/cmd statusbar collapse >/dev/null 2>&1 || true
+ /system/bin/input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+ $BB touch "$nav_marker"
+fi
+# Container GApps images have no display-based setup flow. Provision the
+# first boot and return to the launcher so ADB and scrcpy work immediately.
+if /system/bin/pm path com.google.android.gms >/dev/null 2>&1; then
+ provisioned=$(/system/bin/settings get global device_provisioned 2>/dev/null | $BB tr -d '\r')
+ if [ "$provisioned" != 1 ]; then
+  /system/bin/settings put global device_provisioned 1 >/dev/null 2>&1 || true
+  /system/bin/settings put secure user_setup_complete 1 >/dev/null 2>&1 || true
+  for pkg in com.google.android.pixel.setupwizard com.google.android.setupwizard; do
+   /system/bin/pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
+   /system/bin/am force-stop "$pkg" >/dev/null 2>&1 || true
+  done
+  /system/bin/am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 || true
+ fi
+fi
+# Disable optional apps and Google extras once per data volume. Core telephony
+# services stay enabled; only their UI apps are removed, matching a headless
+# container with no modem. GMS, Play Store, GSF, Chrome and Gboard remain.
+apps_marker=/data/misc/infinity-apps-lean-v2
+if [ ! -f "$apps_marker" ]; then
+ for pkg in \
+  com.android.dialer \
+  com.android.messaging \
+  com.android.server.telecomui \
+  com.android.cellbroadcastreceiver \
+  com.android.cellbroadcastreceiver.module \
+  com.android.smspush \
+  com.android.bips \
+  com.android.musicfx; do
+  /system/bin/pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
+  /system/bin/am force-stop "$pkg" >/dev/null 2>&1 || true
+ done
+ if /system/bin/pm path com.google.android.gms >/dev/null 2>&1; then
+  for pkg in \
+   com.google.android.googlequicksearchbox \
+   com.google.android.apps.turbo \
+   com.google.android.turboadapter \
+   com.google.android.gms.location.history \
+   com.google.android.configupdater \
+   com.google.android.partnersetup \
+   com.google.android.settings.intelligence \
+   com.google.android.projection.gearhead \
+   com.google.android.apps.restore \
+   com.google.android.apps.work.clouddpc \
+   com.google.android.flipendo \
+   com.google.android.apps.aiwallpapers \
+   com.google.android.apps.emojiwallpaper \
+   com.google.android.apps.magicportrait \
+   com.google.android.markup \
+   com.google.android.tag \
+   com.google.android.as \
+   com.google.android.apps.wellbeing; do
+   /system/bin/pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
+   /system/bin/am force-stop "$pkg" >/dev/null 2>&1 || true
+  done
+ fi
+ $BB touch "$apps_marker"
+fi
+ table=$($BB ip route show table all 2>/dev/null | $BB awk '$1=="default" && / dev eth0 / {for (i=1;i<=NF;i++) if ($i=="table") {print $(i+1); exit}}')
+ if [ -n "$table" ]; then
+  $BB ip rule add pref 30000 lookup "$table" 2>/dev/null || true
+ fi
+# TrustInterfaceService runs at PHASE_BOOT_COMPLETED and may race this
+# service on first boot. Re-apply the preference and cancel any alert after
+# system_server has finished booting, then leave the launcher foreground.
+/system/bin/settings put --lineage secure trust_warnings 4 >/dev/null 2>&1 || true
+$BB sleep 4
+/system/bin/service call lineagetrust 2 i32 1 >/dev/null 2>&1 || true
+/system/bin/wm dismiss-keyguard >/dev/null 2>&1 || true
+/system/bin/cmd statusbar collapse >/dev/null 2>&1 || true
+/system/bin/input keyevent KEYCODE_HOME >/dev/null 2>&1 || true

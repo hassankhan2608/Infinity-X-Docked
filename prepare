@@ -1,0 +1,80 @@
+#!/bin/bash
+# Ubuntu ARM64. Only kernel reads and Docker operations require sudo.
+set -euo pipefail
+source "$(dirname "$0")/variant"
+[[ $(uname -m) == aarch64 ]]
+mkdir -p "$out/vm"
+cd "$out"
+url=https://github.com/Doze-off/ProjectInfinity-X_gsi/releases/download/2026-12-05/Infinity-X-4.3-GSI_treble_arm64-ab-${flavor^^}-Official-20261205.img.xz
+if [[ ! -f $flavor.img.xz ]]; then
+ curl -fLS --retry 3 -C - -o "$flavor.img.xz.part" "$url"
+ echo "$digest  $flavor.img.xz.part" | sha256sum -c -
+ mv "$flavor.img.xz.part" "$flavor.img.xz"
+else
+ echo "$digest  $flavor.img.xz" | sha256sum -c -
+fi
+if [[ ! -f $flavor.img ]]; then
+ xz -dc "$flavor.img.xz" > "$flavor.img.tmp"
+ mv "$flavor.img.tmp" "$flavor.img"
+fi
+cd vm
+mkdir -p tools ram/{bin,dev,proc,sys,lower,root,rw}
+packages=(qemu-system-arm busybox-static patchelf)
+apt-get -s install --no-install-recommends "${packages[@]}" | awk '/^Inst / {print $2}' | xargs -r apt-get download
+apt-get download "${packages[@]}"
+for pkg in *.deb; do dpkg-deb -x "$pkg" tools; done
+cp tools/usr/bin/busybox ram/bin/
+sudo cat "/boot/vmlinuz-$(uname -r)" | gzip -dc > Image
+for mod in overlay binder_linux xfrm_algo af_key erofs dm_bufio dm_verity virtio_rng; do
+ zstd -dc "$(modinfo -n "$mod")" > "ram/$mod.ko"
+done
+# The guest has no udev. Load quota and network modules in dependency order.
+mkdir -p ram/net
+for mod in quota_v2 dummy xfrm_user nfnetlink_log cfg80211 \
+ ip{,6}table_{filter,raw,mangle,nat} ip{,6}t_REJECT \
+ xt_{owner,quota,mark,connmark,TCPMSS,conntrack,tcpudp,bpf,comment,state,addrtype,limit,NFLOG,policy,u32}; do
+ modprobe --show-depends "$mod"
+done | awk '$1=="insmod" && !seen[$2]++ && $2 !~ /\/xfrm_algo\.ko/ {print $2}' |
+while read -r path; do
+ name=$(basename "$path" .zst)
+ zstd -dc "$path" > "ram/net/$name"
+ echo "$name"
+done > ram/net/order
+base=redroid/redroid@sha256:7b1e389bd15f37af3bcd06138f5b2ffa7cfba4332bd5ef54c53e99c2f160a15b
+if [[ ! -f base.tar ]]; then
+ sudo docker pull "$base"
+ cid=$(sudo docker create "$base")
+ trap 'sudo docker rm "$cid"' EXIT
+ sudo docker export "$cid" > base.tar.tmp
+ mv base.tar.tmp base.tar
+fi
+tar xf base.tar system/bin/{init,servicemanager} system/system_ext/bin/hwservicemanager system/etc/init/hw/init.rc init.environ.rc vendor system/lib64
+# Reuse the known working kernel compatibility layer, not live container data.
+compat=ghcr.io/holtdroid/holtdroid-redroid@sha256:cf9eaceed729535cde6ac25a3c3060f4788050055bce24285101813d5e8416d0
+(
+ container=$(sudo docker create "$compat")
+ trap 'sudo docker rm "$container"' EXIT
+ mkdir -p compat
+ for path in system/lib64/libholtdroid_ashmem.so vendor/lib64/libholtdroid_ashmem.so system/etc/init/holtdroid-ashmem.rc vendor/etc/init/android.hardware.graphics.{allocator@2.0,composer@2.1}-service.rc; do
+  mkdir -p "compat/${path%/*}"
+  sudo docker cp "$container:/$path" - | tar -xf - -C "compat/${path%/*}"
+ done
+)
+# Tools to patch AppProfiler in services.jar (Infinity-X Android 17 CpuTracker bug).
+smali=$project/artifacts/smali-tools
+mkdir -p "$smali"
+for path in \
+ org/smali/baksmali/2.5.2/baksmali-2.5.2.jar \
+ org/smali/smali/2.5.2/smali-2.5.2.jar \
+ org/smali/dexlib2/2.5.2/dexlib2-2.5.2.jar \
+ org/smali/util/2.5.2/util-2.5.2.jar \
+ com/google/guava/guava/27.1-android/guava-27.1-android.jar \
+ com/beust/jcommander/1.64/jcommander-1.64.jar \
+ org/antlr/antlr/3.5.2/antlr-3.5.2.jar \
+ org/antlr/antlr-runtime/3.5.2/antlr-runtime-3.5.2.jar \
+ org/abego/treelayout/org.abego.treelayout.core/1.0.3/org.abego.treelayout.core-1.0.3.jar \
+ com/ibm/icu/icu4j/62.1/icu4j-62.1.jar \
+ org/antlr/ST4/4.0.8/ST4-4.0.8.jar; do
+ name=${path##*/}
+ [[ -f "$smali/$name" ]] || curl -fLS --retry 3 -o "$smali/$name" "https://repo1.maven.org/maven2/$path"
+done

@@ -1,0 +1,104 @@
+#!/system/bin/busybox sh
+set -u
+# Infinity-X-Docked container entrypoint. Needs a Linux host with binder_linux
+# and a privileged container; it creates its own Binder superblock, loop
+# device nodes and device-mapper node instead of touching host /dev.
+BB=/system/bin/busybox
+
+$BB mkdir -p /dev/block /dev/mapper /dev/block/mapper
+if [ ! -e /dev/loop-control ]; then
+  $BB mknod -m 660 /dev/loop-control c 10 237
+fi
+i=0
+while [ "$i" -lt 1024 ]; do
+  [ -e "/dev/block/loop$i" ] || $BB mknod -m 600 "/dev/block/loop$i" b 7 "$i"
+  i=$((i + 1))
+done
+if [ ! -e /dev/mapper/control ]; then
+  $BB mknod -m 660 /dev/mapper/control c 10 236
+fi
+$BB ln -sfn /dev/mapper/control /dev/device-mapper
+
+# A fresh binderfs gives this container its own Binder context manager.
+$BB mkdir -p /dev/.infinity-binderfs
+$BB mount -t binder -o stats=global binder /dev/.infinity-binderfs >/dev/null 2>&1 || true
+for dev in binder hwbinder vndbinder; do
+  $BB chmod 0666 "/dev/.infinity-binderfs/$dev" 2>/dev/null || true
+  $BB ln -sfn "/dev/.infinity-binderfs/$dev" "/dev/$dev"
+done
+
+# ADB public key: mount it read-only at /adb_keys.pub before container start.
+# Existing keys in a persistent /data volume are left intact when absent.
+if [ -f /adb_keys.pub ]; then
+  $BB mkdir -p /data/misc/adb
+  $BB cp /adb_keys.pub /data/misc/adb/adb_keys
+  # Match Android's owners for /data/misc/adb (system:shell); adbd runs as shell.
+  $BB chown 1000:2000 /data/misc/adb /data/misc/adb/adb_keys
+  $BB chmod 2750 /data/misc/adb
+  $BB chmod 640 /data/misc/adb/adb_keys
+fi
+
+gpu_node_arg=
+if [ -n "${REDROID_GPU_NODE:-}" ]; then
+  gpu_node_arg="androidboot.redroid_gpu_node=${REDROID_GPU_NODE}"
+fi
+
+# Keep container writes to these host-global proc files from affecting the VPS.
+for p in /proc/sysrq-trigger /proc/sys/kernel/modprobe /proc/sys/kernel/core_pattern /proc/sys/kernel/hotplug; do
+  if [ -e "$p" ]; then
+    $BB mount --bind /dev/null "$p" >/dev/null 2>&1 || true
+  fi
+done
+
+exec /init qemu=1 \
+  androidboot.hardware=redroid \
+  androidboot.use_memfd=1 \
+  androidboot.redroid_gpu_mode="${REDROID_GPU_MODE:-guest}" \
+  $gpu_node_arg \
+  androidboot.redroid_width="${REDROID_WIDTH:-1080}" \
+  androidboot.redroid_height="${REDROID_HEIGHT:-2410}" \
+  androidboot.redroid_dpi="${REDROID_DPI:-420}" \
+  androidboot.redroid_fps="${REDROID_FPS:-30}" \
+  ro.product.brand=google \
+  ro.product.manufacturer=Google \
+  ro.product.device=grizzly \
+  ro.product.name=grizzly \
+  ro.product.board=grizzly \
+  ro.product.first_api_level=37 \
+  ro.product.locale=en-US \
+  ro.board.platform=malibu \
+  ro.soc.manufacturer=Google \
+  ro.product.vendor_dlkm.brand=google \
+  ro.product.vendor_dlkm.manufacturer=Google \
+  ro.product.vendor_dlkm.device=grizzly \
+  ro.product.vendor_dlkm.name=grizzly \
+  ro.build.id=CP4A.261205.008.B2 \
+  ro.build.display.id=CP4A.261205.008.B2 \
+  ro.build.version.incremental=16937301 \
+  ro.build.flavor=generic_system_google-user \
+  ro.build.user=android-build \
+  ro.build.host=331444dd6efc \
+  ro.build.version.security_patch=2026-12-05 \
+  ro.build.characteristics=nosdcard \
+  ro.build.fingerprint=google/grizzly/grizzly:17/CP4A.261205.008.B2/16937301:user/release-keys \
+  ro.product.build.id=CP4A.261205.008.B2 \
+  ro.product.build.version.incremental=16937301 \
+  ro.product.build.fingerprint=google/grizzly/grizzly:17/CP4A.261205.008.B2/16937301:user/release-keys \
+  ro.system.build.id=CP4A.261205.008.B2 \
+  ro.system.build.version.incremental=16937301 \
+  ro.system.build.fingerprint=google/generic_system_google/generic:17/CP4A.261205.008.B2/16937301:user/release-keys \
+  ro.system_ext.build.id=CP4A.261205.008.B2 \
+  ro.system_ext.build.version.incremental=16937301 \
+  ro.system_ext.build.fingerprint=google/grizzly/grizzly:17/CP4A.261205.008.B2/16937301:user/release-keys \
+  ro.odm.build.id=CP4A.261205.008.B2 \
+  ro.odm.build.version.incremental=16937301 \
+  ro.odm.build.fingerprint=google/grizzly/grizzly:17/CP4A.261205.008.B2/16937301:user/release-keys \
+  ro.vendor.build.id=CP4A.261205.008.B2 \
+  ro.vendor.build.version.incremental=16937301 \
+  ro.vendor.build.version.release_or_codename=17 \
+  ro.vendor.build.fingerprint=google/grizzly/grizzly:17/CP4A.261205.008.B2/16937301:user/release-keys \
+  ro.vendor_dlkm.build.id=CP4A.261205.008.B2 \
+  ro.vendor_dlkm.build.version.incremental=16937301 \
+  ro.vendor_dlkm.build.version.release_or_codename=17 \
+  ro.vendor_dlkm.build.fingerprint=google/grizzly/grizzly:17/CP4A.261205.008.B2/16937301:user/release-keys \
+  "$@"

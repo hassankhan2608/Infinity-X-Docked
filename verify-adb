@@ -1,0 +1,42 @@
+#!/bin/bash
+# Connect only to a loopback port forwarded from the dedicated Android host.
+set -euo pipefail
+source "$(dirname "$0")/variant"
+serial=127.0.0.1:5556
+if [[ $flavor == gapps ]]; then serial=127.0.0.1:5557; fi
+device() { timeout 30 adb -s "$serial" "$@"; }
+prop() { device shell getprop "$1" | tr -d '\r'; }
+timeout 5 adb disconnect "$serial" >/dev/null 2>&1 || true
+timeout 15 adb connect "$serial"
+[[ $(device get-state) == device ]]
+[[ $(prop sys.boot_completed) == 1 ]]
+[[ $(prop ro.build.version.sdk) == 37 ]]
+[[ $(prop ro.product.model) == 'Pixel 11 Pro' ]]
+[[ $(prop ro.build.fingerprint) == google/grizzly/grizzly:17/CP4A.261205.008.B2/16937301:user/release-keys ]]
+[[ $(prop ro.system.build.fingerprint) == google/generic_system_google/generic:17/CP4A.261205.008.B2/16937301:user/release-keys ]]
+[[ $(prop ro.product.model) == 'Pixel 11 Pro' ]]
+[[ $(prop init.svc.surfaceflinger) == running ]]
+packages=$(device shell pm list packages --user 0 | tr -d '\r')
+grep -qx 'package:com.android.systemui' <<< "$packages"
+for pkg in com.google.android.gms com.android.vending; do
+ if [[ $flavor == gapps ]]; then
+  grep -Fxq "package:$pkg" <<< "$packages" || { echo "Missing $pkg" >&2; exit 1; }
+ elif grep -Fxq "package:$pkg" <<< "$packages"; then
+  echo "Unexpected $pkg on vanilla" >&2; exit 1
+ fi
+done
+device shell input keyevent KEYCODE_WAKEUP || true
+device shell wm dismiss-keyguard || true
+device shell input keyevent KEYCODE_HOME
+home=$(device shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | tail -1)
+[[ $home == */* && $home != android/* ]]
+sleep 3
+device shell input keyevent KEYCODE_HOME
+device shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep -F "${home%/*}/"
+mkdir -p "$out"
+shot=$(mktemp "$out/display.XXXXXX")
+trap 'rm -f "$shot"' EXIT
+device exec-out screencap -p > "$shot"
+[[ $(file -b --mime-type "$shot") == image/png ]]
+mv "$shot" "$out/display.png"
+printf '%s: %s, screenshot %s/display.png\n' "$serial" "$home" "$out"

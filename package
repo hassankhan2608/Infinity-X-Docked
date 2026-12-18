@@ -1,0 +1,26 @@
+#!/bin/bash
+# Offline import only. Never run a privileged candidate on a shared host.
+set -euo pipefail
+source "$(dirname "$0")/variant"
+cd "$out/vm"
+work=$(mktemp -d "$PWD/export.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/ram"/{bin,dev,proc,sys,lower,root,rw}
+cp ram/bin/busybox "$work/ram/bin/"
+ln ram/port.tar ram/overlay.ko "$work/ram/"
+install -m755 "$project/export-init" "$work/ram/init"
+(cd "$work/ram" && find . -print0 | cpio --quiet --null -o -H newc -R 0:0) > "$work/initrd"
+truncate -s "$(( $(stat -c %s expanded.img) + 536870912 ))" "$work/root.tar"
+LD_LIBRARY_PATH=$PWD/tools/usr/lib/aarch64-linux-gnu timeout 1200 nice -n 18 tools/usr/bin/qemu-system-aarch64 \
+ -machine virt,accel=tcg -cpu max -smp 1 -m 1536 -nodefaults -display none -serial stdio -monitor none -nic none -no-reboot \
+ -kernel Image -initrd "$work/initrd" -append 'console=ttyAMA0 panic=1 loglevel=4' \
+ -drive file=expanded.img,format=raw,if=virtio,readonly=on \
+ -drive file="$work/root.tar",format=raw,if=virtio > export.log 2>&1
+grep -q '^INFINITY_EXPORT_COMPLETE' export.log || { tail -20 export.log; exit 1; }
+tar tf "$work/root.tar" ./system/bin/init ./vendor/bin/binder_alloc ./system/apex/com.android.art.apex
+image=infinity-x-docked:17-$flavor
+sudo docker image import --platform linux/arm64 \
+ --change 'ENTRYPOINT ["/system/bin/infinity-entrypoint"]' \
+ --change 'LABEL org.opencontainers.image.description="Infinity-X 4.3 Android 17 ARM64 container for ARM64 Linux hosts with Binder; Pixel 11 Pro test profile. Test before production use."' \
+ "$work/root.tar" "$image"
+sudo docker image inspect "$image" --format '{{.Os}}/{{.Architecture}} {{.Size}} {{json .Config.Entrypoint}}'

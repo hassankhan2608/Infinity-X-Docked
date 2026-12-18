@@ -1,0 +1,172 @@
+#!/bin/busybox sh
+export PATH=/bin
+/bin/busybox --install -s /bin
+if [ "${1:-}" != stage2 ]; then
+ mkdir /vm
+ mount -t tmpfs tmpfs /vm
+ mkdir /vm/bin /vm/dev /vm/proc /vm/sys /vm/lower /vm/root /vm/rw
+ cp /bin/busybox /vm/bin/
+ if [ -f /adb_keys ]; then cp /adb_keys /vm/adb_keys; fi
+ cp /init /*.ko /port.tar /vm/
+ cp -a /net /vm/
+ exec switch_root /vm /init stage2
+fi
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+exec </dev/console >/dev/console 2>&1
+finish() { poweroff -f; }
+trap finish EXIT
+set -ex
+echo on > /proc/sys/kernel/printk_devkmsg
+# Keep a separate trace instance outside Android's mount namespace.
+mkdir /trace
+mount -t tracefs tracefs /trace
+mkdir /trace/instances/bootcheck
+trace=/trace/instances/bootcheck
+echo 'sig == 9' > "$trace/events/signal/signal_generate/filter"
+echo 1 > "$trace/events/signal/signal_generate/enable"
+echo 1 > "$trace/events/oom/mark_victim/enable"
+cat "$trace/trace_pipe" &
+mkdir -p /dev/block
+for m in overlay binder_linux xfrm_algo af_key erofs dm_bufio dm_verity virtio_rng; do insmod /$m.ko; done
+# Driver user errors, failed transactions and dead transactions.
+echo 7 > /sys/module/binder_linux/parameters/debug_mask
+while read -r module; do
+ case "$module" in
+  dummy.ko) insmod "/net/$module" numdummies=1 ;;
+  *) insmod "/net/$module" ;;
+ esac
+done < /net/order
+ip link set lo up
+ip link set dummy0 up
+mount -t ext4 -o ro,noload /dev/vda /lower
+mkdir /rw/upper /rw/work
+mount -t overlay overlay -o lowerdir=/lower,upperdir=/rw/upper,workdir=/rw/work /root
+tar -xf /port.tar -C /root
+if [ -f /adb_keys ]; then
+ cp /root/system/system_ext/etc/build.prop /build.prop.tmp
+ sed -i '/^ro.adb.secure=/d' /build.prop.tmp
+ printf '\nro.adb.secure=1\nservice.adb.tcp.port=5555\n' >> /build.prop.tmp
+ mount --bind /build.prop.tmp /root/system/system_ext/etc/build.prop
+ ip link set eth0 up
+ ip addr add 10.0.2.15/24 dev eth0
+ ip route add default via 10.0.2.2
+fi
+mount -t tmpfs tmpfs /root/dev
+mkdir /root/dev/block
+cp -a /dev/mapper/control /root/dev/device-mapper
+cp -a /dev/hwrng /root/dev/hw_random
+for node in /dev/loop*; do
+ [ -e "$node" ] || continue
+ cp -a "$node" /root/dev/
+ if [ -b "$node" ]; then cp -a "$node" /root/dev/block/; fi
+done
+mkdir -p /root/dev/pts /root/dev/shm /root/ipc /root/tmp /root/data
+mount -t devpts devpts /root/dev/pts
+for n in null zero random urandom tty console kmsg full; do touch /root/dev/$n; mount --bind /dev/$n /root/dev/$n; done
+ln -s pts/ptmx /root/dev/ptmx
+mount -t sysfs sysfs /root/sys
+mount -t cgroup2 none /root/sys/fs/cgroup
+mount -t ext4 -o noatime,nodev,nosuid /dev/vdb /root/data
+if [ -f /adb_keys ]; then
+ mkdir -p /root/data/misc/adb
+ cp /adb_keys /root/data/misc/adb/adb_keys
+ chmod 600 /root/data/misc/adb/adb_keys
+fi
+if [ -f /root/data/.infinity-probe ]; then
+ echo INFINITY_DATA_RESTORED
+else
+ touch /root/data/.infinity-probe
+ sync
+fi
+mount --bind /proc /root/proc
+# setns resets the process root; pivot the namespace like an OCI runtime.
+cp /bin/busybox /root/dev/busybox
+mkdir /root/oldroot
+cat >/root/dev/enter <<'EOF'
+#!/bin/sh
+set -e
+cd /root
+pivot_root . oldroot
+cd /
+/dev/busybox umount -l /oldroot
+exec "$@"
+EOF
+# TCG is much slower than native ARM64. Keep Android's watchdog active;
+# the device image itself must retain native timeout defaults.
+unshare -mpf --mount-proc=/root/proc sh /root/dev/enter /init qemu=1 androidboot.hardware=redroid androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest ro.hw_timeout_multiplier=20 ro.product.brand=google ro.product.manufacturer=Google ro.product.device=grizzly ro.product.name=grizzly ro.build.fingerprint=google/grizzly/grizzly:17/CD1A.260714.001.A9/15938155:user/release-keys &
+pid=$!
+set +x
+while kill -0 "$pid" 2>/dev/null; do
+ sleep 20
+ kill -0 "$pid" || break
+ child=$(cat /proc/$pid/task/$pid/children)
+ android=/proc/${child%% *}/root
+ if [ -e "$android/apex/com.android.runtime/bin/linker64" ]; then
+  props=$(chroot "$android" /system/bin/getprop)
+  if [ -f /adb_keys ]; then
+   echo "$props" | grep -E '^\[(init.svc.adbd|ro.adb.secure|service.adb.tcp.port)\]' || true
+  fi
+  echo "$props" | grep -E '^\[(init.svc.(servicemanager|vold|zygote|surfaceflinger|logd|netd|keystore2)|apexd.status|hwservicemanager.ready|ro.hw_timeout_multiplier|ro.product.model|ro.build.fingerprint|sys.boot_completed|logd.ready)\]' || true
+  ps | grep -E '[z]ygote64|[s]ystem_server|[d]ex2oat|[s]urfaceflinger' || true
+  grep -E '^(MemAvailable|SwapFree):' /proc/meminfo
+  if [ -z "${key_maps:-}" ]; then
+   for kpid in $(pidof keystore2); do
+    awk '/libbinder.*\.so|libselinux\.so/ {if (!seen[$NF]++) print "KEYSTORE_MAP", $NF}' /proc/$kpid/maps
+    key_maps=1
+   done
+  fi
+  for name in zygote64 system_server netd; do
+   for proc in $(pidof "$name"); do
+    echo "$name pid=$proc wait=$(cat /proc/$proc/wchan) cpu=$(cut -d' ' -f14,15 /proc/$proc/stat)"
+   done
+  done
+  if echo "$props" | grep -q '^\[logd.ready\]: \[true\]' && { [ -z "${logger:-}" ] || ! kill -0 "$logger" 2>/dev/null; }; then
+   if [ -z "${crash_logger:-}" ]; then
+    chroot "$android" /system/bin/logcat -b crash -v brief &
+    crash_logger=$!
+   fi
+   # WebView's preload socket has its own 15s timeout, independent of
+   # HW_TIMEOUT_MULTIPLIER. Set it once per system_server, only under TCG.
+   (
+    chroot "$android" /system/bin/logcat -b system -b main -v brief Zygote:I ZygoteProcess:I SystemServer:I SystemServerTiming:D Watchdog:V ActivityManager:I AndroidRuntime:I art:I '*:E' |
+    while IFS= read -r line; do
+     printf '%s\n' "$line"
+     case "$line" in
+      D/SystemServerTiming*': StartWebViewUpdateService')
+       if chroot "$android" /system/bin/cmd activity set-app-zygote-preload-timeout 300000 </dev/null; then
+        echo WEBVIEW_PRELOAD_TIMEOUT_SET
+       else
+        echo WEBVIEW_PRELOAD_TIMEOUT_FAILED
+       fi ;;
+     esac
+    done
+   ) &
+   logger=$!
+  fi
+  if [ -n "${key_maps:-}" ] && dmesg | grep -q 'Unable to connect to keystore2 maintenance service'; then
+   dmesg | grep -E 'binder.*(failed|error|transaction|context)' | tail -20
+   echo KEYSTORE_MAINTENANCE_FAILED
+   exit 1
+  fi
+  if echo "$props" | grep -q '^\[sys.boot_completed\]: \[1\]'; then
+   chroot "$android" /system/bin/getprop ro.infinity.build.version
+   chroot "$android" /system/bin/getprop ro.product.model
+   chroot "$android" /system/bin/getprop ro.build.fingerprint
+   echo ANDROID_BOOT_COMPLETE
+   if [ -f /adb_keys ]; then
+    # Leave a bounded inspection window after boot, then recheck liveness.
+    sleep 600
+    test "$(chroot "$android" /system/bin/getprop sys.boot_completed)" = 1
+    test "$(chroot "$android" /system/bin/getprop init.svc.surfaceflinger)" = running
+    echo ANDROID_DISPLAY_STABLE
+   fi
+   exit 0
+  fi
+ fi
+done
+ps | grep -v '\['
+if [ -n "${android:-}" ]; then chroot "$android" /system/bin/logcat -b all -d -t 100 || true; fi
+dmesg | tail -200
+exit 1

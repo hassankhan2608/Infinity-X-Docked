@@ -1,0 +1,12 @@
+# Sourced by prepare, assemble, probe and package. Never share Android data.
+project=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+flavor=${1-vanilla}
+case "$flavor" in
+ vanilla)
+  out=$project/artifacts
+  digest=0a3f6398577128cdbe0bb0d06227daa6ab388bb1b65065e6ecb57f43b7e82648 ;;
+ gapps)
+  out=$project/artifacts/gapps
+  digest=bd06004021ae548233bde79b4522d1516cb7af6619dec6be6d8f9cf5cc8a9072 ;;
+ *) echo "Usage: $0 [vanilla|gapps]" >&2; exit 2 ;;
+esac

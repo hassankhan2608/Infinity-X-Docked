@@ -1,0 +1,29 @@
+#!/bin/bash
+# Run an Infinity-X-Docked image on an ARM64 Linux host.
+# Usage: ./run [vanilla|gapps] [docker run options...]
+set -euo pipefail
+flavor=${1:-vanilla}
+case "$flavor" in vanilla|gapps) shift ;; *) echo "usage: ./run [vanilla|gapps]" >&2; exit 2 ;; esac
+if [[ $(uname -m) != aarch64 ]]; then echo "requires an ARM64 host" >&2; exit 1; fi
+if [[ $flavor == vanilla ]]; then port=5556; memory=4g; else port=5557; memory=8g; fi
+image=infinity-x-docked:17-$flavor
+name=infinity-x-17-$flavor
+DOCKER=(docker)
+if ! "${DOCKER[@]}" info >/dev/null 2>&1; then DOCKER=(sudo docker); fi
+if ! "${DOCKER[@]}" image inspect "$image" >/dev/null 2>&1; then
+ echo "Build $image first with: ./prepare $flavor && ./assemble $flavor && ./package $flavor" >&2
+ exit 1
+fi
+args=(run -d --name "$name" --restart unless-stopped
+ --privileged --cpus "${CPUS:-2}" --memory "${MEMORY:-$memory}" --pids-limit 4096
+ -p "127.0.0.1:$port:5555" -v "infinity-x-17-$flavor-data:/data")
+key=${ADB_PUBLIC_KEY:-$HOME/.android/adbkey.pub}
+if [[ -f "$key" ]]; then
+ args+=(-v "$key:/adb_keys.pub:ro")
+else
+ echo "No ADB public key at $key; ADB will require authorization." >&2
+fi
+# Any remaining arguments are appended to docker run (e.g. -e or --name).
+"${DOCKER[@]}" rm -f "$name" >/dev/null 2>&1 || true
+"${DOCKER[@]}" "${args[@]}" "$@" "$image"
+"${DOCKER[@]}" inspect --format '{{.Name}} {{.Config.Image}} {{.State.Status}}' "$name"
