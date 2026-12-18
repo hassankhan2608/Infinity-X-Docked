@@ -1,93 +1,6 @@
 services:
-  redroid:
-    image: ${ANDROID_IMAGE:-ghcr.io/holtdroid/holtdroid-redroid:16}
-    platform: linux/arm64
-    container_name: redroid16
-    privileged: true
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    restart: unless-stopped
-    shm_size: 2gb
-    mem_limit: 4g
-    pids_limit: 4096
-    command:
-      - androidboot.redroid_width=1080
-      - androidboot.redroid_height=1920
-      - androidboot.redroid_dpi=420
-      - androidboot.redroid_fps=30
-      - androidboot.redroid_gpu_mode=guest
-      - androidboot.use_memfd=1
-      - androidboot.redroid_net_ndns=1
-      - androidboot.redroid_net_dns1=1.1.1.1
-    volumes:
-      - redroid16_data:/data
-      - /dev/binderfs/binder:/dev/binder
-      - /dev/binderfs/hwbinder:/dev/hwbinder
-      - /dev/binderfs/vndbinder:/dev/vndbinder
-      - /dev/null:/dev/kmsg
-    configs:
-      - source: holtdroid_eth0_rc
-        target: /vendor/etc/init/holtdroid-eth0.rc
-      - source: holtdroid_eth0_sh
-        target: /vendor/bin/holtdroid-eth0.sh
-    security_opt:
-      - apparmor:unconfined
-      - seccomp:unconfined
-    networks:
-      - androidnet
-    labels:
-      - dokploy.organization.id=1s4omkJEhxVGQC6edVO_j
-      - dokploy.project.id=bsjWmqZ9Qlju8NNqtGus-
-      - dokploy.project=Hobby
-      - dokploy.environment.id=ZsXElXaAKbuV4OPxbyhWD
-      - dokploy.environment=production
-      - dokploy.application.id=YkY-ptwyassCBgAZX7x3W
-      - dokploy.application=Android
-      - dokploy.service=redroid
-  infinity-vanilla:
-    image: infinity-x-docked:17-vanilla
-    platform: linux/arm64
-    container_name: infinity-x-17-vanilla
-    privileged: true
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    restart: unless-stopped
-    pull_policy: never
-    mem_limit: 4g
-    pids_limit: 4096
-    environment:
-      REDROID_GPU_MODE: guest
-      REDROID_WIDTH: "1080"
-      REDROID_HEIGHT: "2410"
-      REDROID_DPI: "420"
-      REDROID_FPS: "30"
-    volumes:
-      - infinity_vanilla_data:/data
-      - ./adb/adbkey.pub:/adb_keys.pub:ro
-      - /dev/null:/dev/kmsg
-    ports:
-      - 127.0.0.1:5556:5555
-    expose:
-      - "5555"
-    networks:
-      - androidnet
-    labels:
-      - dokploy.organization.id=1s4omkJEhxVGQC6edVO_j
-      - dokploy.project.id=bsjWmqZ9Qlju8NNqtGus-
-      - dokploy.project=Hobby
-      - dokploy.environment.id=ZsXElXaAKbuV4OPxbyhWD
-      - dokploy.environment=production
-      - dokploy.application.id=YkY-ptwyassCBgAZX7x3W
-      - dokploy.application=Android
-      - dokploy.service=infinity-vanilla
   infinity-gapps:
-    image: infinity-x-docked:17-gapps
+    image: ghcr.io/hassankhan2608/infinity-x-docked:17-gapps
     platform: linux/arm64
     container_name: infinity-x-17-gapps
     privileged: true
@@ -97,7 +10,7 @@ services:
         max-size: "10m"
         max-file: "3"
     restart: unless-stopped
-    pull_policy: never
+    pull_policy: always
     mem_limit: 8g
     pids_limit: 4096
     environment:
@@ -139,11 +52,9 @@ services:
         max-file: "3"
     restart: unless-stopped
     depends_on:
-      - redroid
-      - infinity-vanilla
       - infinity-gapps
     environment:
-      ADB_CONNECT: redroid:5555,infinity-vanilla:5555,infinity-gapps:5555
+      ADB_CONNECT: infinity-gapps:5555
       ADB_RECONNECT_INTERVAL: "15"
     volumes:
       - ./adb/adbkey:/root/.android/adbkey:ro
@@ -219,44 +130,9 @@ services:
       - dokploy.application=Android
       - dokploy.service=caddy
 volumes:
-  redroid16_data: null
-  infinity_vanilla_data: null
   infinity_gapps_data: null
 networks:
   androidnet:
     driver: bridge
   dokploy-network:
     external: true
-configs:
-  holtdroid_eth0_rc:
-    content: |
-      on early-init
-          chmod 0666 /dev/fb0
-          chmod 0666 /dev/binder
-          chmod 0666 /dev/hwbinder
-          chmod 0666 /dev/vndbinder
-
-      service holtdroid-eth0-net /system/bin/sh /vendor/bin/holtdroid-eth0.sh
-          user root
-          group root
-          disabled
-          oneshot
-
-      on boot
-          start holtdroid-eth0-net
-
-      on property:init.svc.netd=running
-          start holtdroid-eth0-net
-  holtdroid_eth0_sh:
-    content: |
-      #!/system/bin/sh
-      # Wait for Android netd, then allow ADB replies over the Docker eth0.
-      # Holtdroid configures Android networking on eth1/Wi-Fi and ignores eth0.
-      until [ "$$(/system/bin/getprop init.svc.netd)" = "running" ]; do /system/bin/sleep 1; done
-      /system/bin/sleep 2
-      /system/bin/ip rule add iif eth0 lookup main pref 9500 2>/dev/null
-      for r in $$(/system/bin/ip -4 route show dev eth0 scope link); do
-          case "$$r" in
-              */*) /system/bin/ip rule add to "$$r" lookup main pref 9501 2>/dev/null; break ;;
-          esac
-      done

@@ -188,3 +188,23 @@ GitHub Actions / GHCR publishing (2026-12-18)
 - Registry manifests: linux/arm64, Entrypoint [/system/bin/infinity-entrypoint],
   single layer; compressed layer sizes 1,480,315,260 bytes (vanilla) and
   2,170,468,947 bytes (gapps).
+
+GApps-only Dokploy stack on luxcyberverse (2026-12-18)
+- Replaced the Android Dokploy Compose app with services infinity-gapps,
+  ws-scrcpy, and caddy only. Removed redroid16, infinity-x-17-vanilla, all old
+  Android containers/volumes/images, and old local image tags.
+- infinity-gapps now pulls upstream ghcr.io/hassankhan2608/infinity-x-docked:
+  17-gapps (pull_policy always), anonymously. Local digest:
+  ghcr.io/hassankhan2608/infinity-x-docked@sha256:
+  9840f2f4b6a046e7d0efdd0474449dbfa2c98b858d16cdd64c44fac5a7caaf52
+  linux/arm64 4,276,292,635 bytes.
+- Fresh data volume hobby-android-ckrxkx_infinity_gapps_data created and booted
+  from GHCR: sys.boot_completed=1, Pixel 11 Pro, Android 17 B2 fingerprint,
+  1080x2410 @ 420 dpi, activeMode vsyncRate=30.00 Hz, c2-poolmask=327680,
+  disabled packages=31, crash buffer=0, Launcher3 foreground.
+- verify-adb gapps PASS; Play Store UnauthenticatedMainActivity launches
+  (TotalTime 1079ms); ws-scrcpy sees only infinity-gapps:5555; web endpoint
+  https://android.luxcyberverse.dpdns.org returns 401 needed auth.
+- Settled GApps CPU 0.52%, memory 1.979 GiB / 8 GiB, pids 2020.
+- Dokploy DB composeFile MD5 and on-disk compose MD5 both
+  883ce4ef60552f4870550fa6c3c62cc5.

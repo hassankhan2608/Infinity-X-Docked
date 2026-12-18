@@ -93,26 +93,23 @@ The repository must remain public for free standard ARM64 GitHub-hosted runners.
 
 ## Dokploy
 
-The live VPS deploys all three Android containers in the existing Dokploy Compose app
+The live VPS (`luxcyberverse`) deploys the GApps-only stack in the Dokploy Compose app
 `Android` (`hobby-android-ckrxkx`) at
 `/etc/dokploy/compose/hobby-android-ckrxkx/code/docker-compose.yml`:
 
-- `redroid` — A16 (`redroid16`)
-- `infinity-vanilla` — A17 vanilla (`infinity-x-17-vanilla`)
-- `infinity-gapps` — A17 GApps (`infinity-x-17-gapps`)
-- `ws-scrcpy` — shared viewer for all three (`ADB_CONNECT` comma-separated list)
+- `infinity-gapps` — A17 GApps (`infinity-x-17-gapps`) from
+  `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps` (`pull_policy: always`)
+- `ws-scrcpy` — viewer for the GApps device (`ADB_CONNECT=infinity-gapps:5555`)
 - `caddy` — basic-auth proxy to `https://android.luxcyberverse.dpdns.org`
 
-Both A17 services run the Pixel 11 Pro stock default render mode: `1080x2410`, `420 dpi`, **30 Hz**
-(`REDROID_WIDTH=1080`, `REDROID_HEIGHT=2410`, `REDROID_DPI=420`, `REDROID_FPS=30`). This matches
-Holtdroid's rendering setup: `gpu_mode=guest` → `ro.hardware.egl=angle` → ANGLE on SwiftShader
-Vulkan, with the same Redroid `hwcomposer.redroid.so` / `gralloc.redroid.so` as the A16 Holtdroid
-image; the 30 Hz cap follows Holtdroid's `androidboot.redroid_fps=30` default. The entrypoint
-supplies the same defaults if the compose env is omitted.
-The A17 images are local (`pull_policy: never`). The compose directory contains the shared
-ADB key pair under `adb/`; its public key is mounted into both A17 containers. A17 ADB remains
-also available on loopback ports `5556`/`5557`. Keep the Dokploy Compose file and the Compose
-DB record in sync when editing this YAML.
+The A16 Redroid and A17 vanilla services/volumes were removed from this stack and their old
+Compose file is kept only as a `.bak-*` backup. The GApps service runs the Pixel 11 Pro stock
+default render mode: `1080x2410`, `420 dpi`, **30 Hz** (`REDROID_WIDTH=1080`,
+`REDROID_HEIGHT=2410`, `REDROID_DPI=420`, `REDROID_FPS=30`) with `gpu_mode=guest` →
+ANGLE/SwiftShader Vulkan and Holtdroid's Codec2 `poolmask=327680`. Its ADB is published only
+on loopback `127.0.0.1:5557:5555`; `ws-scrcpy` connects over `androidnet` using the key pair
+under the Compose directory `adb/`. Keep the Dokploy Compose file and the Compose DB record
+in sync when editing this YAML.
 
 ## Build from source
 
