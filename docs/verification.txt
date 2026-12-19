@@ -285,3 +285,37 @@ Optimization / hardening pass (2026-12-19, commits d211bbb + bdc407c + compose r
 - Caddy: 401 and 200 both return Strict-Transport-Security, X-Content-Type-Options,
   X-Frame-Options, Referrer-Policy, Permissions-Policy, COOP and hide Server;
   handle_errors was needed because basic_auth's 401 bypasses route headers.
+
+Optimization and compatibility pass (2026-12-19, bdc407c; CI run 50468633135)
+- GitHub Actions: vanilla 5m01s, gapps 6m33s (previously ~10-11m). GApps image
+  3,070,383,722 bytes vs 4,276,292,635 before (-1.2 GB); package now mounts
+  expanded.img read-only with overlayfs and streams docker import (no QEMU).
+- First rebuild (d211bbb) failed to boot: stripping
+  libclang_rt.ubsan_standalone-aarch64-android.so broke libinput.so and
+  libstagefright_wfd.so linking (zygote never started). bdc407c keeps the
+  clang runtime libs; stripped vndk apex v28-v34, disabled app APK dirs,
+  srec, vim/terminfo, emoji fonts, extra ringtones, FaceUnlock.
+- Fresh sandbox volume on published image sha256:53e972d2...: boot complete
+  in 110s; markers nav/secure-windows/apps-lean-v3/trust present; profile
+  android-build / 331444dd6efc, generic system identity, sdk_full 37.2,
+  board.api_level 202604, ab_update false, boot state orange/unlocked/
+  flash.locked=0/veritymode=disabled, no appcompat_override;
+  max_cached_processes=32; markup enabled; crash buffer 0;
+  verify-adb --adb-only: 87 passed, 0 failed, 0 skipped.
+- Live Dokploy stack updated (compose DB md5 = file md5 = 1af1c3c7...):
+  infinity-x-17-gapps runs the new GHCR image on the preserved data volume;
+  infinity-caddy replaces redroid-caddy; ws-scrcpy pinned 0.9.0; adbnet/webnet
+  split; healthchecks, cpus/mem/pids limits and log rotation on all services.
+  Backup before deploy:
+  /var/backups/infinity-x-docked/hobby-android-ckrxkx_infinity_gapps_data-20261219T093100Z.tar.gz
+  (993M, sha256 verified).
+- Live verify-adb gapps --strict-host: 94 passed, 0 failed, 0 skipped.
+  WhatsApp package and /data/user/0/com.whatsapp intact; GMS 26.49.34, Play
+  Store 55.1.11-34; crash buffer 0; CpuTracker 0%; launcher foreground.
+- Caddy 401 and 200 responses carry Strict-Transport-Security, nosniff,
+  X-Frame-Options DENY, Referrer-Policy, Permissions-Policy, COOP; no Server/
+  Via/X-Powered-By. Public noauth 401, auth 200, WebSocket 101, HTTP->HTTPS
+  301; Caddy cannot resolve infinity-gapps (adbnet/webnet split).
+- Stats: gapps 2.1 GiB / 8 GiB, 1716 pids, 0.4% idle CPU; ws-scrcpy 29 MiB;
+  caddy 10 MiB; all healthy, 0 restarts.
+- Stripped packages cannot be restored with pm enable; see package strip list.
