@@ -29,6 +29,8 @@ sudo mkdir -p "$merged/ipc" "$merged/tmp" "$merged/data"
 # boot has less work. They cannot be restored with pm enable afterwards.
 # Keep in sync with the lean list in infinity-net.sh; do not strip Markup,
 # Contacts, GMS, Play Store, Gboard, launcher or lineagetrust/settings bits.
+# Keep libclang_rt.ubsan_standalone-aarch64-android.so: libinput.so and
+# libstagefright_wfd.so link against it and zygote fails without it.
 strip=(
  system/system_ext/apex/com.android.vndk.v28.apex
  system/system_ext/apex/com.android.vndk.v29.apex
@@ -85,8 +87,6 @@ strip=(
  system/product/fonts/SamsungColorEmoji.ttf
  system/product/etc/fonts_customization_emoji_ios.xml
  system/product/etc/fonts_customization_emoji_samsung.xml
- system/lib64/libclang_rt.asan-aarch64-android.so
- system/lib64/libclang_rt.ubsan_standalone-aarch64-android.so
 )
 for p in "${strip[@]}"; do
  sudo rm -rf --one-file-system "${merged:?}/$p"

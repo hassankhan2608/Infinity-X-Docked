@@ -205,7 +205,7 @@ recorded GSI digest matches.
   import` — no QEMU boot needed. Stripped: unused VNDK APEXes v28–v34 (linker config has no
   `/apex/com.android.vndk.v*` search path), the APK directories of the disabled apps above,
   `vim`/`terminfo`, disabled Google offline speech models (`product/usr/srec`), `FaceUnlock`,
-  emoji-style fonts, non-default ringtones/notifications/alarms, and ASAN/UBSAN runtime libs.
+  emoji-style fonts and non-default ringtones/notifications/alarms.
   **Stripped packages cannot be restored with `pm enable`**; remove the path from the `strip`
   list in `package` and rebuild if you need one.
 - Patches `/system/framework/services.jar` with `patch-services.py` (baksmali/smali, needs `java`):
