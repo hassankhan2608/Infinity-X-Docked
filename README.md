@@ -79,7 +79,7 @@ To run without the helper:
 
 ```bash
 docker run -d --name infinity-x-17-gapps --restart unless-stopped \
-  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 --log-opt compress=true \
   --privileged --cpus 2 --memory 8g --pids-limit 4096 \
   -p 127.0.0.1:5557:5555 -v infinity-x-17-gapps-data:/data \
   -v /dev/null:/dev/kmsg \
@@ -111,7 +111,9 @@ The live VPS (`luxcyberverse`) deploys the GApps-only stack in the Dokploy Compo
   `ws-scrcpy-plus:0.9.0`, 0.5 CPU / 256 MiB, no-new-privileges, cap-drop ALL
 - `caddy` (`infinity-caddy`) — basic-auth proxy for `https://android.luxcyberverse.dpdns.org`,
   digest-pinned `caddy:2-alpine`, 0.25 CPU / 128 MiB, HSTS/nosniff/frame headers, request body
-  limit, server header hidden, admin API off
+  limit, server header hidden, admin API off. The Basic Auth password is a Compose secret
+  from `./secrets/basic_auth_password` (0600, git-ignored), never an environment variable:
+  create it on the host before first deploy (see `docs/production-checklist.md`).
 
 Networks are split: `adbnet` carries Android ↔ viewer only; `webnet` carries viewer ↔ Caddy;
 Caddy joins `dokploy-network` for Traefik. Caddy therefore cannot reach Android ADB.
@@ -155,8 +157,9 @@ recorded GSI digest matches.
   the software H.264 encoder used by scrcpy works without Redroid's BLOB pool.
 - Adds the Redroid optional-kernel-config fix (`libvintf.so` and `libandroid_runtime.so`) so
   `MemInfoReader.getKernelUsedSizeKb()` does not abort when the host has no `/proc/config.gz`.
-- Removes Android init commands that write host-wide kernel/sysrq/power settings and masks
-  `/proc/sysrq-trigger` inside the container.
+ - Removes Android init commands that write host-wide kernel/sysrq/power settings and masks
+   `/proc/sysrq-trigger` inside the container. `patch-profile.sh` also sets `sys.use_memfd=true`
+   system-side (Android 17 treats it as a system-restricted property).
 - Installs `infinity-entrypoint`, which mounts a fresh binderfs (failing clearly if the host
   `binder_linux` module is missing), creates `/dev/loop-control` and loop block nodes `0-1023` in
   four parallel workers plus `device-mapper`, links Binder devices, installs `/adb_keys.pub`,
@@ -173,39 +176,57 @@ recorded GSI digest matches.
     lock screen disabled, display kept awake (`screen_off_timeout` max), Lineage Trust SELinux
     warning cleared (marker `/data/misc/infinity-nav-initialized` and
     `/data/misc/infinity-trust-warnings-v1`)
-  - `disable_secure_windows=1` once per data volume (`/data/misc/infinity-secure-windows-v1`)
-  - On GApps: marks first boot provisioned, disables the GMS Setup Wizard and returns to the
-    launcher so the headless container is ready over ADB
-  - Lean app list once per data volume (`/data/misc/infinity-apps-lean-v3`); see below
-  - The entrypoint creates `/data/misc/adb/adb_keys` as `system:shell` mode `0640`
-    (adbd runs as `shell`).
+   - `disable_secure_windows=1` once per data volume (`/data/misc/infinity-secure-windows-v1`)
+   - On GApps: marks first boot provisioned, disables the GMS Setup Wizard and returns to the
+     launcher so the headless container is ready over ADB; sets stock verifier defaults
+     (`package_verifier_enable=1`, `package_verifier_user_consent=1`)
+   - Lean app list once per data volume (`/data/misc/infinity-apps-lean-v4`); see below
+   - Every boot: reports a deterministic charging battery (100%, no `?` icon — the container
+     has no battery) and keeps the display awake
+   - Once per data volume (`/data/misc/infinity-ui-defaults-v1`): timezone Asia/Kolkata with
+     manual timezone (`auto_time_zone=0`, no NITZ exists), manual brightness 180, reduced
+     quick-settings tile list, screensaver-on-sleep/dock off, lock-screen sounds off, taskbar
+     education dismissed
+   - The entrypoint creates `/data/misc/adb/adb_keys` as `system:shell` mode `0640`
+     (adbd runs as `shell`).
 - The GApps image removes the optional Astrea package
   (`DeviceIntelligenceNetworkPrebuiltAstrea`) because it references
   `android.system.virtualmachine.VirtualMachineDescriptor`, which this Android 17 GSI does not
   ship; leaving it installed caused a crash loop and system_server restarts during first boot.
 - On first boot `infinity-net.sh` disables non-essential user-facing apps and Google background
-  extras once per data volume. Both images: Dialer, Messages, InCall UI, cell-broadcast UI, WAP
-  push, BIP print service, MusicFX, Easter egg, basic/photo screensavers, live wallpaper picker,
-  wallpaper backup, print spooler, Bluetooth MIDI, SIM app dialog, SIM Toolkit, device
-  diagnostics and dynamic system updates. GApps also disables: Google app
+  extras once per data volume (marker `/data/misc/infinity-apps-lean-v4`). Both images disable:
+  Dialer, Messages, InCall UI, cell-broadcast UI, WAP push, BIP print service, MusicFX, Easter
+  egg, basic/photo screensavers, live wallpaper picker, wallpaper backup, print spooler,
+  Bluetooth MIDI, SIM app dialog, SIM Toolkit, device diagnostics, dynamic system updates and
+  Aperture (no camera hardware exists). GApps also disables: Google app
   (`com.google.android.googlequicksearchbox`), Turbo/Device Health, Settings Intelligence,
   Android Auto, Restore, Work DPC, Flipendo (Extreme Battery Saver), location history, config
   updater, partner setup, AI/emoji wallpapers, Magic Portrait, NFC tag, Android System
   Intelligence, Digital Wellbeing, Setup Wizard + its search selector, print recommendation,
   Aperture Lens launcher, wallpaper effects, TalkBack, Switch Access and the Play auto-install
   config. **Screenshot markup (`com.google.android.markup`) stays enabled for screenshot
-  editing.** Core telephony services remain enabled but idle. GMS, Play Store, GSF, Chrome,
-  Gboard, Launcher, Contacts, Clock and Calculator remain available. `pm enable --user 0 <pkg>`
-  restores a disabled package only if its APK was not stripped from the image (see below).
-  Disabled Google extras produce benign `RoleControllerServiceImpl` / partner-provider /
-  launcher `WINDOW_OVERLAY` log warnings. `com.google.android.flipendo` is Extreme Battery
-  Saver, not Play Protect; Play Protect stays active through GMS.
+  editing.** Most of these APKs are also removed from the image, so their `pm disable-user`
+  calls are no-ops; remaining installed-but-disabled ones can be restored with
+  `pm enable --user 0 <pkg>`. Core telephony services remain running but idle. GMS, Play Store,
+  GSF, Chrome, Gboard, Launcher, Contacts, Clock and Calculator remain available. GApps also
+  sets stock verifier defaults (`package_verifier_enable=1`,
+  `package_verifier_user_consent=1`); Play Protect scanning is active through GMS/Play Store
+  once signed in. Disabled/stripped Google extras produce benign `RoleControllerServiceImpl` /
+  partner-provider / launcher `WINDOW_OVERLAY` / `Missing required system package:
+  com.google.android.as` log warnings. `com.google.android.flipendo` is Extreme Battery Saver,
+  not Play Protect.
 - `package` loop-mounts `expanded.img` read-only with a host overlayfs upper layer, extracts the
-  container overlay from `ram/port.tar`, removes ~1 GiB of unused files and streams `docker
-  import` — no QEMU boot needed. Stripped: unused VNDK APEXes v28–v34 (linker config has no
-  `/apex/com.android.vndk.v*` search path), the APK directories of the disabled apps above,
+  container overlay from `ram/port.tar`, removes over 1.4 GB of unused files (image 4.28 GB →
+  ~2.8 GB) and streams `docker import` — no QEMU boot needed. Stripped: unused VNDK APEXes
+  v28–v34 (linker config has no `/apex/com.android.vndk.v*` search path), the APK directories
+  of the disabled apps above, service/UI extras (SystemUIClocks-*, OmniJaws, GameSpace,
+  ColumbusService, LMOFreeform/Sidebar, AxThemeStore, AxQuickLook, BatteryStatsViewer,
+  ImsStack, ImsMediaService, QualifiedNetworksService, Iwlan, MtkInCallService, QcRilAm),
   `vim`/`terminfo`, disabled Google offline speech models (`product/usr/srec`), `FaceUnlock`,
-  emoji-style fonts and non-default ringtones/notifications/alarms.
+  `bootanimation.zip`, emoji-style fonts, non-default ringtones/notifications/alarms, optional
+  clock/font RROs and treble overlays for physical devices that this fixed grizzly/redroid
+  target never uses. The clang runtime libs must stay: libinput.so and
+  libstagefright_wfd.so have a DT_NEEDED on libclang_rt.ubsan_standalone-aarch64-android.so.
   **Stripped packages cannot be restored with `pm enable`**; remove the path from the `strip`
   list in `package` and rebuild if you need one.
 - Patches `/system/framework/services.jar` with `patch-services.py` (baksmali/smali, needs `java`):
@@ -246,16 +267,22 @@ ANDROID_SERIAL=100.111.110.89:5557 ./verify-adb gapps --adb-only   # workstation
 ./verify-adb vanilla --adb-only                     # via tunnel 127.0.0.1:5556
 ```
 
-It checks ADB authorization and boot; Pixel 11 Pro profile props (`android-build`,
-`331444dd6efc`, generic system identity, partition fingerprints, `api_level`, `ab_update`,
-honest unlocked boot state); SDK 37; `ro.debuggable=0`; C2 poolmask and 30 Hz; SurfaceFlinger
-and zygote; display size/density/active mode; 3-button nav; animation scales, blurs, lock
-screen, trust warnings; `disable_secure_windows=1` **and** `mDisableSecureWindows=true`; lean
-packages absent or disabled and Markup enabled; GMS/Play Store/GSF/keyboard/WebView/Chrome/
-Contacts present; provisioning settings, `max_cached_processes=32` and `/data/misc` markers;
-policy rule 30000 and IPv4/DNS ping; `CpuTracker` CPU; Play Store cold launch to foreground;
-crash buffer zero; launcher foreground and PNG screenshot; ws-scrcpy visibility; Caddy `401`
-and authenticated `200`. It exits non-zero on any failure.
+ It checks ADB authorization and boot; Pixel 11 Pro profile props (`android-build`,
+ `331444dd6efc`, generic system identity, description, partition fingerprints, `sdk_full`,
+ `ro.vendor.build.svn`, `ro.odm.build.media_performance_class`, `api_level`, `ab_update`,
+ honest unlocked boot state `orange`/`unlocked`/`flash.locked=0`/`veritymode=disabled`); SDK 37;
+ `ro.debuggable=0`; C2 poolmask and 30 Hz; SurfaceFlinger and zygote; display size/density/active
+ mode; 3-button nav; animation scales, blurs, lock screen, trust warnings;
+ `disable_secure_windows=1` **and** `mDisableSecureWindows=true`; lean packages absent or
+ disabled and Markup enabled; GMS/Play Store/GSF/keyboard/WebView/Chrome/Contacts present;
+ verifier settings and Safe Browsing db; provisioning settings, `max_cached_processes=32` and
+ `/data/misc` markers (`infinity-nav-initialized`, `infinity-secure-windows-v1`,
+ `infinity-apps-lean-v4`, `infinity-trust-warnings-v1`, `infinity-ui-defaults-v1`); policy rule
+ 30000 and IPv4/DNS ping; `CpuTracker` CPU; Play Store cold launch to foreground; crash buffer
+ zero; launcher foreground and PNG screenshot; ws-scrcpy visibility; Caddy `401` and
+ authenticated `200` (password read from the container secret, or `CADDY_AUTH`). It exits
+ non-zero on any failure. `--adb-only` and `--strict-host` are mutually exclusive; host checks
+ are skipped on a workstation without Docker/containers.
 
 `docs/root-cause-and-fixes.md` records the debugging history; `docs/verification.txt` the run
 log; `docs/production-checklist.md` the backup/restore, update, rollback and monitoring steps.
@@ -265,16 +292,31 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
 - Requires `--privileged`: a container shares the host kernel. Run untrusted images on a
   disposable host; never expose ADB to the internet.
 - The image is an ARM64 Android GSI adapted to the Redroid container layer. It is **not Play
-  Protect certified** and will never receive Play Integrity `deviceIntegrity` verdicts
-  (`MEETS_BASIC_INTEGRITY`, `MEETS_DEVICE_INTEGRITY`, `MEETS_STRONG_INTEGRITY`): there is no
-  hardware-backed key attestation, TEE/StrongBox or certified manufacturer image. GMS/Play Store
-  sign-in, Play Protect scanning and app installation work as normal apps; "uncertified device"
-  prompts can be resolved with Google's own uncertified-device registration
-  (`google.com/android/uncertified`), which does not make the device certified. The Pixel
-  model/fingerprint is a compatibility test profile only.
+  Protect certified** and will never receive Play Integrity `deviceIntegrity` verdicts:
+  `MEETS_DEVICE_INTEGRITY`/`MEETS_STRONG_INTEGRITY` require hardware-backed proof of a locked
+  bootloader and certified image, and `MEETS_BASIC_INTEGRITY` is also expected to fail with an
+  unlocked, verity-disabled container/patched system. Boot state is honest: verified boot
+  `orange`, `vbmeta.device_state=unlocked`, `flash.locked=0`, `veritymode=disabled`. Attestation
+  is served by the pure-software HIDL 4.1 keymaster (`libpuresoftkeymasterdevice.so`; RKP logs
+  `HARDWARE_TYPE_UNAVAILABLE`); no TEE/StrongBox exists. GMS, GSF and Play Store work,
+  Play Store unauthenticated launch and sign-in UI work, DroidGuard and Safe Browsing run, and
+  Play Protect scanning is available through GMS/Play Store after sign-in; an actual malicious
+  app scan is not part of verification. "Uncertified device" prompts can be resolved with
+  Google's uncertified-device registration (`google.com/android/uncertified`, using the
+  device's `settings get secure android_id`), which affects install eligibility only. The
+  Pixel model/fingerprint is a compatibility test profile only.
 - No camera, sensors, modem/telephony hardware, fingerprint hardware, Bluetooth/Wi-Fi HAL or
   Widevine L1/L3 DRM keys are included; the only DRM piece is a legacy HIDL ClearKey plugin with
-  no active DRM HAL. There is no TTS engine. Apps needing those features fail normally.
+  no active DRM HAL. There is no TTS engine; install Speech Services by Google
+  (`com.google.android.tts`) from the Play Store after sign-in for text-to-speech. Calls/SMS/
+  printing/Google Lens/Assistant are intentionally unavailable (Dialer, Messaging, Print
+  spooler, Velvet and Aperture Lens launcher are not present). Aperture stays installed but is
+  disabled by default because no camera devices exist.
+- The Android container is privileged: guest root can access host block devices, so treat the
+  VPS as single-tenant or isolate Android on its own host. Keep ADB keys private and restrict
+  tailnet access (`tailscale serve --tcp=5557` is tailnet-wide until restricted by ACLs).
+- The published `.env`, `deploy/adb/` and `deploy/secrets/` are git-ignored; the public repo
+  contains no keys, env files or secrets.
 - UI smoothness is limited by software guest rendering (ANGLE/SwiftShader) and shared VPS CPU
   load; the patched Infinity-X framework removes the permanent CpuTracker busy-loop on hosts up
   more than 74.57 h. The display is 1080x2410 @ 420 dpi, 30 Hz, 3-button navigation, animations

@@ -101,19 +101,19 @@ services:
       - ALL
     tmpfs:
       - /tmp
+    secrets:
+      - basic_auth_password
     logging: *default-logging
     depends_on:
       ws-scrcpy:
         condition: service_healthy
-    environment:
-      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:?set BASIC_AUTH_PASSWORD in Dokploy}
     entrypoint:
       - /bin/sh
       - -c
     command:
       - |
         set -eu
-        HASH=$$(caddy hash-password --plaintext "$$BASIC_AUTH_PASSWORD")
+        HASH=$$(caddy hash-password --plaintext "$$(cat /run/secrets/basic_auth_password)")
         cat >/tmp/Caddyfile <<EOF
         {
           admin off
@@ -190,6 +190,9 @@ services:
       - dokploy.application.id=YkY-ptwyassCBgAZX7x3W
       - dokploy.application=Android
       - dokploy.service=caddy
+secrets:
+  basic_auth_password:
+    file: ./secrets/basic_auth_password
 volumes:
   infinity_gapps_data: null
 networks:

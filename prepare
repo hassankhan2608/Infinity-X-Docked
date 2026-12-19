@@ -18,7 +18,7 @@ else
  echo "$digest  $flavor.img.xz" | sha256sum -c -
 fi
 if [[ ! -f $flavor.img ]]; then
- xz -dc "$flavor.img.xz" > "$flavor.img.tmp"
+ xz -T0 -dc "$flavor.img.xz" > "$flavor.img.tmp"
  mv "$flavor.img.tmp" "$flavor.img"
 fi
 cd vm

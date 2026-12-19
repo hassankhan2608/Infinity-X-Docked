@@ -15,7 +15,7 @@ if ! "${DOCKER[@]}" image inspect "$image" >/dev/null 2>&1; then
  exit 1
 fi
 args=(run -d --name "$name" --restart unless-stopped
- --log-driver json-file --log-opt max-size=10m --log-opt max-file=3
+ --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 --log-opt compress=true
  --privileged --cpus "${CPUS:-2}" --memory "${MEMORY:-$memory}" --pids-limit 4096
  -p "127.0.0.1:$port:5555" -v "infinity-x-17-$flavor-data:/data")
 key=${ADB_PUBLIC_KEY:-$HOME/.android/adbkey.pub}

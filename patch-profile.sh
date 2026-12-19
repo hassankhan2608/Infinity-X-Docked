@@ -89,6 +89,7 @@ patch_product() {
  set_prop "$root/system/build.prop" ro.product.model 'Pixel 11 Pro'
  set_prop "$root/system/build.prop" ro.product.board grizzly
  set_prop "$root/system/build.prop" ro.product.first_api_level 37
+ set_prop "$root/system/build.prop" sys.use_memfd true
  set_prop "$root/system/build.prop" ro.product.locale en-US
  set_prop "$root/system/build.prop" ro.board.platform malibu
  set_prop "$root/system/build.prop" ro.soc.manufacturer Google

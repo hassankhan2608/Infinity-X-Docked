@@ -2,7 +2,9 @@
 
 The official Infinity-X 4.3 GSI is built for Treble devices, not for Redroid's
 container device. The following issues were found with native ARM64 Docker and
-isolated QEMU boot tests, and fixed in `assemble` / `docker-init.sh`.
+isolated QEMU boot tests, and fixed in `assemble`, `docker-init.sh`,
+`infinity-net.sh`, `package`, `patch-services.py`, `patch-runtime.py` and
+`patch-profile.sh`.
 
 ## Container runtime and Binder
 
@@ -263,5 +265,5 @@ Verified on the LuxCyberVerse ARM64 VPS:
 - Native crash buffer no longer contains the `Kernel configs` abort after
   both libraries were patched.
 
-Final image verification commands and results should be recorded in
-`docs/verification.txt` after rebuilding `17-vanilla` and `17-gapps`.
+Current verification records and image digests are in `docs/verification.txt`;
+operational procedures are in `docs/production-checklist.md`.

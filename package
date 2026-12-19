@@ -87,10 +87,52 @@ strip=(
  system/product/fonts/SamsungColorEmoji.ttf
  system/product/etc/fonts_customization_emoji_ios.xml
  system/product/etc/fonts_customization_emoji_samsung.xml
+ system/media/bootanimation.zip
+ system/system_ext/priv-app/SystemUIClocks-BigNum
+ system/system_ext/priv-app/SystemUIClocks-Calligraphy
+ system/system_ext/priv-app/SystemUIClocks-Growth
+ system/system_ext/priv-app/SystemUIClocks-Inflate
+ system/system_ext/priv-app/SystemUIClocks-Metro
+ system/system_ext/priv-app/SystemUIClocks-NumOverlap
+ system/system_ext/app/BatteryStatsViewer
+ system/system_ext/app/OmniJaws
+ system/system_ext/priv-app/GameSpace
+ system/system_ext/priv-app/ColumbusService
+ system/system_ext/priv-app/LMOFreeformSidebar
+ system/system_ext/priv-app/LMOFreeform
+ system/system_ext/priv-app/AxThemeStore
+ system/system_ext/priv-app/AxQuickLook
+ system/system_ext/priv-app/ImsStack
+ system/system_ext/priv-app/ImsMediaService
+ system/system_ext/priv-app/QualifiedNetworksService
+ system/system_ext/priv-app/Iwlan
+ system/priv-app/MtkInCallService
+ system/app/QcRilAm
+ system/product/overlay/AxQuickLook__infinity_gsi__auto_generated_rro_product.apk
+ system/product/overlay/ColumbusService__infinity_gsi__auto_generated_rro_product.apk
+ system/product/overlay/GameSpace__infinity_gsi__auto_generated_rro_product.apk
+ system/product/overlay/OmniJaws__infinity_gsi__auto_generated_rro_product.apk
 )
-for p in "${strip[@]}"; do
- sudo rm -rf --one-file-system "${merged:?}/$p"
-done
+printf '%s\0' "${strip[@]/#/${merged:?}/}" |
+ sudo xargs -0 -r rm -rf --one-file-system --
+# Optional clock/font RROs and treble overlays for physical devices that this
+# fixed grizzly/redroid target never uses. Enabled phh overlays stay (nightmode,
+# highpriomisc, wifi, tethering, telephony.lte, NavBar, false-locks, AOD, jack).
+sudo find "$merged/system/product/overlay" -mindepth 1 -maxdepth 1 -type d \
+ \( -name 'ClockFont*' -o -name 'Font*' \) -exec rm -rf -- {} +
+sudo find "$merged/system/product/overlay" -mindepth 1 -maxdepth 1 -type f \
+ -name 'treble-overlay-*.apk' \
+ ! -name 'treble-overlay-NightMode.apk' \
+ ! -name 'treble-overlay-highpriomisc.apk' \
+ ! -name 'treble-overlay-wifi.apk' \
+ ! -name 'treble-overlay-tethering*.apk' \
+ ! -name 'treble-overlay-Telephony-LTE.apk' \
+ ! -name 'treble-overlay-NavBar.apk' \
+ ! -name 'treble-overlay-SystemUI-FalseLocks.apk' \
+ ! -name 'treble-overlay-misc-aod-systemui.apk' \
+ ! -name 'treble-overlay-devinputjack.apk' \
+ ! -name 'treble-overlay-*ims*.apk' \
+ -delete
 # Keep only the current default sounds; vendor defaults name Ring_Synth_04 and
 # OnTheHunt, the GSI reports Your_new_adventure/Eureka/Fresh_start.
 sudo find "$merged/system/product/media/audio/ringtones" -type f \

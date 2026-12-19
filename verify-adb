@@ -43,6 +43,11 @@ for arg in "$@"; do
   esac
 done
 source "$(dirname "$0")/variant" "$flavor"
+if (( adb_only && strict_host )); then
+  echo "--adb-only and --strict-host cannot be combined" >&2
+  usage >&2
+  exit 2
+fi
 
 serial=${ANDROID_SERIAL:-127.0.0.1:5556}
 if [[ -z ${ANDROID_SERIAL:-} && $flavor == gapps ]]; then serial=127.0.0.1:5557; fi
@@ -147,6 +152,7 @@ check_eq "ro.product.first_api_level" 37 "$(prop ro.product.first_api_level)"
 check_eq "ro.product.system.device" generic "$(prop ro.product.system.device)"
 check_eq "ro.product.system.name" generic_system_google "$(prop ro.product.system.name)"
 check_eq "ro.product.system.model" "Generic System" "$(prop ro.product.system.model)"
+check_eq "ro.build.description" "generic_system_google-user 17 $id $inc release-keys" "$(prop ro.build.description)"
 check_eq "ro.build.id" "$id" "$(prop ro.build.id)"
 check_eq "ro.build.version.incremental" "$inc" "$(prop ro.build.version.incremental)"
 check_eq "ro.build.version.security_patch" "$spl" "$(prop ro.build.version.security_patch)"
@@ -158,6 +164,8 @@ check_eq "ro.build.host" 331444dd6efc "$(prop ro.build.host)"
 check_eq "ro.build.uuid" "$uuid" "$(prop ro.build.uuid)"
 check_eq "ro.board.api_level" 202604 "$(prop ro.board.api_level)"
 check_eq "ro.vendor.build.version.sdk_full" 37.2 "$(prop ro.vendor.build.version.sdk_full)"
+check_eq "ro.vendor.build.svn" 18 "$(prop ro.vendor.build.svn)"
+check_eq "ro.odm.build.media_performance_class" 37 "$(prop ro.odm.build.media_performance_class)"
 check_eq "ro.build.ab_update" false "$(prop ro.build.ab_update)"
 check_eq "ro.debuggable" 0 "$(prop ro.debuggable)"
 check_eq "ro.adb.secure" 1 "$(prop ro.adb.secure)"
@@ -174,10 +182,16 @@ done
 check_eq "ro.boot.verifiedbootstate" orange "$(prop ro.boot.verifiedbootstate)"
 check_eq "ro.boot.vbmeta.device_state" unlocked "$(prop ro.boot.vbmeta.device_state)"
 check_eq "ro.boot.flash.locked" 0 "$(prop ro.boot.flash.locked)"
+check_eq "ro.boot.veritymode" disabled "$(prop ro.boot.veritymode)"
 if [[ -n $(prop ro.appcompat_override.ro.boot.verifiedbootstate) ]]; then
   bad "ro.appcompat_override.ro.boot.verifiedbootstate is still present"
 else
   ok "ro.appcompat_override.ro.boot.verifiedbootstate absent"
+fi
+if [[ -n $(prop ro.boot.realme.lockstate) ]]; then
+  bad "ro.boot.realme.lockstate is still present"
+else
+  ok "ro.boot.realme.lockstate absent"
 fi
 check_eq "init.svc.surfaceflinger" running "$(prop init.svc.surfaceflinger)"
 check_eq "init.svc.zygote" running "$(prop init.svc.zygote)"
@@ -187,12 +201,12 @@ width=${EXPECT_WIDTH:-1080}
 height=${EXPECT_HEIGHT:-2410}
 dpi=${EXPECT_DPI:-420}
 fps=${EXPECT_FPS:-30}
-wm_size=$(device shell wm size | tr -d '\r')
+wm_size=$(device shell wm size | tr -d '\r' || true)
 physical_size=$(grep '^Physical size:' <<< "$wm_size" | head -1 || true)
 override_size=$(grep '^Override size:' <<< "$wm_size" || true)
 check_eq "wm physical size" "Physical size: ${width}x${height}" "$physical_size"
 if [[ -n $override_size ]]; then bad "wm override size active: $override_size"; else ok "wm override size absent"; fi
-wm_density=$(device shell wm density | tr -d '\r')
+wm_density=$(device shell wm density | tr -d '\r' || true)
 physical_dpi=$(grep '^Physical density:' <<< "$wm_density" | head -1 || true)
 override_dpi=$(grep '^Override density:' <<< "$wm_density" || true)
 check_eq "wm physical density" "Physical density: $dpi" "$physical_dpi"
@@ -204,7 +218,7 @@ check_contains "SurfaceFlinger activeMode" \
 
 # UI defaults: 3-button navigation, animations off, blurs disabled, no keyguard.
 check_eq "secure navigation_mode" 0 "$(setting secure navigation_mode)"
-overlays=$(device shell cmd overlay list | tr -d '\r')
+overlays=$(device shell cmd overlay list | tr -d '\r' || true)
 if grep -qx '\[x\] com.android.internal.systemui.navbar.threebutton' <<< "$overlays"; then
   ok "overlay threebutton enabled"
 else
@@ -221,7 +235,7 @@ done
 check_eq "global disable_window_blurs" 1 "$(setting global disable_window_blurs)"
 check_eq "lockscreen disabled" true "$(device shell locksettings get-disabled | tr -d '\r')"
 check_eq "Lineage trust_warnings" 4 "$(setting --lineage secure trust_warnings)"
-window_dump=$(device shell dumpsys window | tr -d '\r')
+window_dump=$(device shell dumpsys window | tr -d '\r' || true)
 if grep -q 'mBlurEnabled=false' <<< "$window_dump"; then
   ok "WindowManager mBlurEnabled=false"
 else
@@ -234,9 +248,9 @@ secure_state=$(grep -m1 'mDisableSecureWindows=' <<< "$window_dump" || true)
 check_contains "WindowManager mDisableSecureWindows" "mDisableSecureWindows=true" "$secure_state"
 
 # Package set and lean-disabled applications.
-packages=$(device shell pm list packages --user 0 | tr -d '\r' | sed 's/^package://' | sort -u)
+packages=$(device shell pm list packages --user 0 | tr -d '\r' | sed 's/^package://' | sort -u || true)
 has_pkg() { grep -qx "$1" <<< "$packages"; }
-disabled=$(device shell pm list packages -d --user 0 | tr -d '\r' | sed 's/^package://' | sort -u)
+disabled=$(device shell pm list packages -d --user 0 | tr -d '\r' | sed 's/^package://' | sort -u || true)
 is_disabled() { grep -qx "$1" <<< "$disabled"; }
 if has_pkg com.android.systemui; then ok "package present: com.android.systemui"; else bad "missing com.android.systemui"; fi
 if has_pkg com.android.launcher3; then ok "package present: com.android.launcher3"; else bad "missing com.android.launcher3"; fi
@@ -284,6 +298,7 @@ common_lean=(
   com.android.stk
   com.android.devicediagnostics
   com.android.dynsystem
+  org.lineageos.aperture
 )
 gapps_lean=(
   com.google.android.googlequicksearchbox
@@ -332,8 +347,9 @@ check_eq "activity_manager max_cached_processes" 32 "$(device shell /system/bin/
 if (( host_checks )); then
   for marker in /data/misc/infinity-nav-initialized \
                 /data/misc/infinity-secure-windows-v1 \
-                /data/misc/infinity-apps-lean-v3 \
-                /data/misc/infinity-trust-warnings-v1; do
+                /data/misc/infinity-apps-lean-v4 \
+                /data/misc/infinity-trust-warnings-v1 \
+                /data/misc/infinity-ui-defaults-v1; do
     if "${docker_cmd[@]}" exec "$container" test -f "$marker"; then
       ok "provisioning marker present: $marker"
     else
@@ -399,6 +415,14 @@ if [[ $flavor == gapps ]]; then
   gms_ver=$(device shell 'dumpsys package com.google.android.gms 2>/dev/null | grep -m1 versionName=' | tr -d '\r' | sed 's/^ *//' || true)
   play_ver=$(device shell 'dumpsys package com.android.vending 2>/dev/null | grep -m1 versionName=' | tr -d '\r' | sed 's/^ *//' || true)
   ok "GMS version: ${gms_ver:-unknown}; Play Store version: ${play_ver:-unknown}"
+  check_eq "global package_verifier_enable" 1 "$(setting global package_verifier_enable)"
+  check_eq "secure package_verifier_user_consent" 1 "$(setting secure package_verifier_user_consent)"
+  sbdb_count=$(device shell 'ls /data/data/com.google.android.gms/snet/sbdb 2>/dev/null | wc -l' | tr -d ' \r' || true)
+  if [[ ${sbdb_count:-0} -gt 0 ]]; then
+    ok "Play Protect Safe Browsing db present ($sbdb_count entries)"
+  else
+    skip "Safe Browsing db not populated yet (may need GMS/Play Store activity)"
+  fi
 
   device shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   device shell am force-stop com.android.vending >/dev/null 2>&1 || true
@@ -443,7 +467,7 @@ device shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
 device shell wm dismiss-keyguard >/dev/null 2>&1 || true
 device shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
 home=$(device shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
-  -c android.intent.category.HOME | tr -d '\r' | tail -1)
+  -c android.intent.category.HOME | tr -d '\r' | tail -1 || true)
 if [[ $home == */* && $home != android/* ]]; then
   ok "HOME activity: $home"
 else
@@ -500,10 +524,14 @@ if (( host_checks )); then
     creds="admin:$BASIC_AUTH_PASSWORD"
   fi
   if [[ -z $creds ]] && "${docker_cmd[@]}" inspect "$caddy_container" >/dev/null 2>&1; then
-    caddy_password=$("${docker_cmd[@]}" inspect \
-      --format '{{range .Config.Env}}{{println .}}{{end}}' "$caddy_container" 2>/dev/null \
-      | sed -n 's/^BASIC_AUTH_PASSWORD=//p' | head -1)
-    if [[ -n $caddy_password ]]; then creds="admin:$caddy_password"; fi
+    caddy_password=$(timeout 10 "${docker_cmd[@]}" exec "$caddy_container" \
+      sh -c 'cat /run/secrets/basic_auth_password 2>/dev/null || true' 2>/dev/null | head -1 || true)
+    if [[ -z $caddy_password ]]; then
+      caddy_password=$("${docker_cmd[@]}" inspect \
+        --format '{{range .Config.Env}}{{println .}}{{end}}' "$caddy_container" 2>/dev/null \
+        | sed -n 's/^BASIC_AUTH_PASSWORD=//p' | head -1 || true)
+    fi
+    if [[ -n ${caddy_password:-} ]]; then creds="admin:$caddy_password"; fi
   fi
   if [[ -n $creds ]]; then
     auth=$(curl -sS --max-time "$curl_max" -u "$creds" -o /dev/null -w '%{http_code}' \

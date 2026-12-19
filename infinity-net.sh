@@ -74,7 +74,7 @@ fi
 # services stay enabled; only their UI apps are disabled, matching a headless
 # container with no modem. GMS, Play Store, GSF, Chrome, Contacts, Gboard,
 # Launcher, Clock and Calculator remain available.
-apps_marker=/data/misc/infinity-apps-lean-v3
+apps_marker=/data/misc/infinity-apps-lean-v4
 if [ ! -f "$apps_marker" ]; then
  for pkg in \
   com.android.dialer \
@@ -95,7 +95,8 @@ if [ ! -f "$apps_marker" ]; then
   com.android.simappdialog \
   com.android.stk \
   com.android.devicediagnostics \
-  com.android.dynsystem; do
+  com.android.dynsystem \
+  org.lineageos.aperture; do
   /system/bin/pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
   /system/bin/am force-stop "$pkg" >/dev/null 2>&1 || true
  done
@@ -132,6 +133,10 @@ if [ ! -f "$apps_marker" ]; then
   done
   # Keep screenshot markup functional (lean-v2 disabled it on existing volumes).
   /system/bin/pm enable --user 0 com.google.android.markup >/dev/null 2>&1 || true
+  # Baseline verifier settings (stock default is enabled); actual Play Protect
+  # scanning depends on Play Store sign-in and its UI toggle.
+  /system/bin/settings put global package_verifier_enable 1 >/dev/null 2>&1 || true
+  /system/bin/settings put secure package_verifier_user_consent 1 >/dev/null 2>&1 || true
  fi
  $BB touch "$apps_marker"
 fi
@@ -145,6 +150,29 @@ if [ ! -f "$trust_marker" ]; then
  $BB sleep 4
  /system/bin/service call lineagetrust 2 i32 1 >/dev/null 2>&1 || true
  $BB touch "$trust_marker"
+fi
+# No battery hardware exists. dumpsys battery state is in-memory only, so set a
+# deterministic charging state every boot; SystemUI otherwise draws '?'.
+/system/bin/dumpsys battery set present 1 >/dev/null 2>&1 || true
+/system/bin/dumpsys battery set level 100 >/dev/null 2>&1 || true
+/system/bin/dumpsys battery set status 2 >/dev/null 2>&1 || true
+/system/bin/dumpsys battery set ac 1 >/dev/null 2>&1 || true
+# One-time UI defaults for a headless container in IST: manual timezone and
+# brightness (no NITZ or light sensor), smaller quick-settings tile set,
+# screensaver/lockscreen-sound/taskbar-education leftovers cleared.
+ui_marker=/data/misc/infinity-ui-defaults-v1
+if [ ! -f "$ui_marker" ]; then
+ /system/bin/settings put global auto_time_zone 0 >/dev/null 2>&1 || true
+ /system/bin/setprop persist.sys.timezone Asia/Kolkata >/dev/null 2>&1 || true
+ /system/bin/settings put system screen_brightness_mode 0 >/dev/null 2>&1 || true
+ /system/bin/settings put system screen_brightness 180 >/dev/null 2>&1 || true
+ /system/bin/settings put secure sysui_qs_tiles 'wifi,bt,dnd,airplane,screenrecord,battery,alarm,controls' >/dev/null 2>&1 || true
+ /system/bin/settings delete secure qs_auto_tiles >/dev/null 2>&1 || true
+ /system/bin/settings put secure screensaver_activate_on_sleep 0 >/dev/null 2>&1 || true
+ /system/bin/settings put secure screensaver_activate_on_dock 0 >/dev/null 2>&1 || true
+ /system/bin/settings put system lockscreen_sounds_enabled 0 >/dev/null 2>&1 || true
+ /system/bin/settings put secure launcher_taskbar_education_showing 0 >/dev/null 2>&1 || true
+ $BB touch "$ui_marker"
 fi
 /system/bin/wm dismiss-keyguard >/dev/null 2>&1 || true
 /system/bin/cmd statusbar collapse >/dev/null 2>&1 || true

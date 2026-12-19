@@ -40,11 +40,12 @@ fi
 # GApps' Astrea package references android.system.virtualmachine, which this
 # Android 17 GSI does not ship; it crash-loops on first boot. It is optional.
 if [[ $flavor == gapps ]]; then
+ fsck_needed=0
  astrea=/system/product/priv-app/DeviceIntelligenceNetworkPrebuiltAstrea
  if debugfs -R "stat $astrea/DeviceIntelligenceNetworkPrebuiltAstrea.apk" expanded.img 2>/dev/null | grep -q '^Inode:'; then
   debugfs -w -R "rm $astrea/DeviceIntelligenceNetworkPrebuiltAstrea.apk" expanded.img
   debugfs -w -R "rmdir $astrea" expanded.img
-  e2fsck -fy expanded.img || [[ $? == 1 ]]
+  fsck_needed=1
  fi
  # MindTheGapps game-service feature can make Android 17 GameManagerService
  # bind a disabled GMS component and crash-loop system_server.
@@ -53,8 +54,9 @@ if [[ $flavor == gapps ]]; then
   printf '<config/>\n' > "$stage/game_service.xml"
   printf 'rm %s\nwrite %s/game_service.xml %s\nset_inode_field %s mode 0100644\nset_inode_field %s uid 0\nset_inode_field %s gid 0\n' "$gamexml" "$stage" "$gamexml" "$gamexml" "$gamexml" "$gamexml" |
    debugfs -w -f - expanded.img >>"$stage/log" 2>&1
-  e2fsck -fy expanded.img || [[ $? == 1 ]]
+  fsck_needed=1
  fi
+ if (( fsck_needed )); then e2fsck -fy expanded.img || [[ $? == 1 ]]; fi
 fi
 # Infinity-X 4.x Android 17 services.jar fixes (patch-services.py):
 # - AppProfiler's CpuTracker spins at 100% of a core after ~74.57 h host uptime
