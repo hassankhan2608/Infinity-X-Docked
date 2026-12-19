@@ -4,11 +4,11 @@ source "$(dirname "$0")/variant"
 cd "$out/vm"
 gsi=../$flavor.img
 export PATH="$PWD/tools/usr/bin:$PATH"
-stage=$(mktemp -d)
+stage=$(mktemp -d "$PWD/.stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 # Keep signed inner APEXes intact. In-container CAPEX decompression requires
 # Android SELinux labels that are absent on an Ubuntu kernel.
-if [[ ! -f expanded.img ]]; then
+if [[ ! -f expanded.img || ! -f expanded.digest || $(cat expanded.digest 2>/dev/null) != "$digest" ]]; then
  cp --reflink=auto "$gsi" "$stage/system.img"
  truncate -s +768M "$stage/system.img"
  e2fsck -fy "$stage/system.img" || [[ $? == 1 ]]
@@ -35,6 +35,7 @@ if [[ ! -f expanded.img ]]; then
  done < "$stage/modules"
  e2fsck -fn "$stage/system.img"
  mv "$stage/system.img" expanded.img
+ printf '%s\n' "$digest" > expanded.digest
 fi
 # GApps' Astrea package references android.system.virtualmachine, which this
 # Android 17 GSI does not ship; it crash-loops on first boot. It is optional.
@@ -65,7 +66,7 @@ debugfs -R "dump /system/framework/services.jar $stage/services.jar.orig" expand
 test -s "$stage/services.jar.orig"
 python3 "$project/patch-services.py" "$stage/services.jar.orig" "$stage/system/framework/services.jar"
 rm -f "$stage/services.jar.orig"
-private=/system/lib64/redroid-init
+private=/system/lib64/infinity-init
 mkdir -p "$stage$private" "$stage/system/bin"
 copy_deps() {
  local source=$1 dest=$2 lib
@@ -86,7 +87,7 @@ done
 # Binder transport needs Redroid's container-compatible client libraries.
 # The AAID and KeyMint adapters also link the C++ Binder ABI. Keep those
 # dependencies specific to Keystore, not the other bootstrap services.
-keydir=/system/lib64/redroid-keystore
+keydir=/system/lib64/infinity-keystore
 mkdir -p "$stage$keydir"
 (
  private=$keydir
@@ -108,9 +109,17 @@ done
  debugfs -R 'cat /system/system_ext/etc/build.prop' "$gsi" > "$stage/system/system_ext/etc/build.prop"
 mkdir -p "$stage/system/product/etc"
 debugfs -R 'cat /system/product/etc/build.prop' "$gsi" > "$stage/system/product/etc/build.prop"
-sed -i 's/^ro\.adb\.secure=.*/ro.adb.secure=1/' "$stage/system/system_ext/etc/build.prop"
+if grep -q '^ro\.adb\.secure=' "$stage/system/system_ext/etc/build.prop"; then
+ sed -i 's/^ro\.adb\.secure=.*/ro.adb.secure=1/' "$stage/system/system_ext/etc/build.prop"
+else
+ printf 'ro.adb.secure=1\n' >> "$stage/system/system_ext/etc/build.prop"
+fi
 grep -q '^ro\.adb\.secure=1$' "$stage/system/system_ext/etc/build.prop"
-printf '\nservice.adb.tcp.port=5555\n' >> "$stage/system/system_ext/etc/build.prop"
+if grep -q '^service\.adb\.tcp\.port=' "$stage/system/system_ext/etc/build.prop"; then
+ sed -i 's/^service\.adb\.tcp\.port=.*/service.adb.tcp.port=5555/' "$stage/system/system_ext/etc/build.prop"
+else
+ printf '\nservice.adb.tcp.port=5555\n' >> "$stage/system/system_ext/etc/build.prop"
+fi
 chmod 644 "$stage/system/system_ext/etc/build.prop"
 install -m755 "$project/docker-init.sh" "$stage/system/bin/infinity-entrypoint"
 install -m755 "$project/infinity-net.sh" "$stage/system/bin/infinity-net"
@@ -128,33 +137,56 @@ on property:sys.boot_completed=1
 RC
 # The init argument parser splits model names on whitespace.
 debugfs -R 'cat /system/build.prop' "$gsi" > "$stage/system/build.prop"
-printf '\nro.product.model=Pixel 11 Pro\nhwservicemanager.disabled=false\n' >> "$stage/system/build.prop"
+printf '\nhwservicemanager.disabled=false\n' >> "$stage/system/build.prop"
 # TrebleDroid copies vendor identity again during early-fs.
 cp -a vendor "$stage/vendor"
 # Holtdroid's Codec2 script: on guest rendering with /dev/dma_heap/system,
 # drop the BLOB pool so the software H.264 encoder used by scrcpy works.
-install -m755 "$project/redroid-c2.sh" "$stage/vendor/bin/redroid.c2.sh"
+install -m755 "$project/infinity-c2.sh" "$stage/vendor/bin/infinity-c2.sh"
+sed -i 's#/vendor/bin/redroid\.c2\.sh#/vendor/bin/infinity-c2.sh#g' "$stage/vendor/etc/init/redroid.c2.rc"
+grep -q '/vendor/bin/infinity-c2\.sh' "$stage/vendor/etc/init/redroid.c2.rc"
 # The GSI advertises biometric sensors absent from the virtual vendor.
 mkdir -p "$stage/vendor/etc/permissions"
 cat > "$stage/vendor/etc/permissions/infinity-virtual-hardware.xml" <<'XML'
 <permissions>
     <unavailable-feature name="android.hardware.fingerprint" />
     <unavailable-feature name="android.hardware.biometrics.face" />
+    <unavailable-feature name="android.hardware.camera" />
+    <unavailable-feature name="android.hardware.camera.any" />
+    <unavailable-feature name="android.hardware.sensor.accelerometer" />
+    <unavailable-feature name="android.hardware.sensor.compass" />
 </permissions>
 XML
- for file in vendor/build.prop vendor/odm/etc/build.prop; do
- sed -E -e 's/^(ro\.product\.(vendor|odm)\.brand)=.*/\1=google/' \
-        -e 's/^(ro\.product\.(vendor|odm)\.model)=.*/\1=Pixel 11 Pro/' \
-        -e 's/^(ro\.product\.(vendor|odm)\.manufacturer)=.*/\1=Google/' \
-        -e 's/^(ro\.product\.(vendor|odm)\.(device|name))=.*/\1=grizzly/' \
-        "$file" > "$stage/$file"
-done
 "$project/patch-profile.sh" "$stage"
 # Physical device quirks don't apply to the fixed Redroid graphics stack.
 debugfs -R 'cat /system/etc/init/vndk.rc' "$gsi" |
  sed -e '\|exec - root -- /system/bin/rw-system.sh|d' \
      -e '\|exec - root -- /system/bin/vndk-detect|d' \
+     -e '\|exec - root -- /system/bin/phh-device-props.sh|d' \
      -e '/setprop ro\.vndk\.version /d' > "$stage/system/etc/init/vndk.rc"
+# phh-on-boot.sh overwrites the profile with wrong build host/user values and
+# re-asserts a verified-boot state this container does not have. Drop those
+# resets and report the honest unlocked state instead.
+debugfs -R "dump /system/bin/phh-on-boot.sh $stage/system/bin/phh-on-boot.sh" expanded.img >/dev/null 2>&1
+test -s "$stage/system/bin/phh-on-boot.sh"
+sed -i \
+ -e '/resetprop_phh ro\.build\.user nobody/d' \
+ -e '/resetprop_phh ro\.build\.host android-build/d' \
+ -e '/resetprop_phh .*boot\.vbmeta\.device_state locked/d' \
+ -e '/resetprop_phh .*boot\.verifiedbootstate green/d' \
+ -e '/resetprop_phh ro\.boot\.flash\.locked 1/d' \
+ -e '/resetprop_phh ro\.boot\.veritymode enforcing/d' \
+ -e '/resetprop_phh .*warranty_bit /d' \
+ -e '/resetprop_phh -n sys\.oem_unlock_allowed 0/d' \
+ "$stage/system/bin/phh-on-boot.sh"
+sed -i '/resetprop_phh --delete ro\.build\.selinux/a\
+  resetprop_phh ro.boot.verifiedbootstate orange\
+  resetprop_phh vendor.boot.verifiedbootstate orange\
+  resetprop_phh ro.boot.vbmeta.device_state unlocked\
+  resetprop_phh vendor.boot.vbmeta.device_state unlocked\
+  resetprop_phh ro.boot.flash.locked 0\
+  resetprop_phh ro.boot.veritymode disabled' "$stage/system/bin/phh-on-boot.sh"
+chmod 755 "$stage/system/bin/phh-on-boot.sh"
 # Redroid's SELinux client handles a container without Android SELinux policy.
 cp system/lib64/libselinux.so "$stage/system/lib64/"
 # Android 16's property serializer rejects the GSI's duplicate exact entry.
@@ -162,7 +194,8 @@ contexts=system/etc/selinux/plat_property_contexts
 mkdir -p "$stage/system/etc/selinux"
 debugfs -R "cat /$contexts" "$gsi" |
  sed '/^keystore\.crash_count u:object_r:keystore_crash_prop:s0 exact int$/d' > "$stage/$contexts"
-grep -q '^keystore\.crash_count .* exact int$' "$stage/$contexts"
+[[ $(grep -c '^keystore\.crash_count ' "$stage/$contexts") -eq 1 ]]
+! grep -q '^keystore\.crash_count u:object_r:keystore_crash_prop:' "$stage/$contexts"
 cp -a compat/. "$stage/"
 mkdir -p "$stage/system/etc/init/hw"
 cp system/etc/init/hw/init.rc "$stage/system/etc/init/hw/"
@@ -171,7 +204,9 @@ for rc in atrace init-perfetto netbpfload; do
  debugfs -R "dump /system/etc/init/$rc.rc $stage/system/etc/init/$rc.rc" expanded.img
  test -s "$stage/system/etc/init/$rc.rc"
 done
-sed -i '/^on early-init$/a\    mount none /dev/null /proc/sysrq-trigger bind' "$stage/system/etc/init/hw/init.rc"
+if ! grep -q '^    mount none /dev/null /proc/sysrq-trigger bind$' "$stage/system/etc/init/hw/init.rc"; then
+ sed -i '/^on early-init$/a\    mount none /dev/null /proc/sysrq-trigger bind' "$stage/system/etc/init/hw/init.rc"
+fi
 # Holtdroid's kernel-compat/patch-rc.sh uses a vendor-local library name
 # because the vendor linker namespace cannot see the absolute system path.
 while IFS= read -r -d '' rc; do

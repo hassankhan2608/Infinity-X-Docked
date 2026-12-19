@@ -8,7 +8,11 @@ cd "$out"
 url=https://github.com/Doze-off/ProjectInfinity-X_gsi/releases/download/2026-12-05/Infinity-X-4.3-GSI_treble_arm64-ab-${flavor^^}-Official-20261205.img.xz
 if [[ ! -f $flavor.img.xz ]]; then
  curl -fLS --retry 3 -C - -o "$flavor.img.xz.part" "$url"
- echo "$digest  $flavor.img.xz.part" | sha256sum -c -
+ if ! echo "$digest  $flavor.img.xz.part" | sha256sum -c -; then
+  rm -f "$flavor.img.xz.part"
+  echo "GSI checksum mismatch; discarded partial download" >&2
+  exit 1
+ fi
  mv "$flavor.img.xz.part" "$flavor.img.xz"
 else
  echo "$digest  $flavor.img.xz" | sha256sum -c -
@@ -19,25 +23,35 @@ if [[ ! -f $flavor.img ]]; then
 fi
 cd vm
 mkdir -p tools ram/{bin,dev,proc,sys,lower,root,rw}
-packages=(qemu-system-arm busybox-static patchelf)
+packages=(busybox-static patchelf)
+if [[ ${INFINITY_QEMU_TOOLS:-1} == 1 ]]; then packages+=(qemu-system-arm); fi
 apt-get -s install --no-install-recommends "${packages[@]}" | awk '/^Inst / {print $2}' | xargs -r apt-get download
 apt-get download "${packages[@]}"
 for pkg in *.deb; do dpkg-deb -x "$pkg" tools; done
 cp tools/usr/bin/busybox ram/bin/
 sudo cat "/boot/vmlinuz-$(uname -r)" | gzip -dc > Image
-for mod in overlay binder_linux xfrm_algo af_key erofs dm_bufio dm_verity virtio_rng; do
- zstd -dc "$(modinfo -n "$mod")" > "ram/$mod.ko"
+for mod in overlay binder_linux xfrm_algo af_key erofs dm_bufio dm_verity dm_mod loop virtio_rng; do
+ path=$(modinfo -n "$mod" 2>/dev/null) || continue
+ [[ -f $path ]] || continue
+ case $path in
+  *.zst) zstd -dc "$path" > "ram/$mod.ko" ;;
+  *.xz) xz -dc "$path" > "ram/$mod.ko" ;;
+  *) cp "$path" "ram/$mod.ko" ;;
+ esac
 done
 # The guest has no udev. Load quota and network modules in dependency order.
 mkdir -p ram/net
 for mod in quota_v2 dummy xfrm_user nfnetlink_log cfg80211 \
  ip{,6}table_{filter,raw,mangle,nat} ip{,6}t_REJECT \
  xt_{owner,quota,mark,connmark,TCPMSS,conntrack,tcpudp,bpf,comment,state,addrtype,limit,NFLOG,policy,u32}; do
- modprobe --show-depends "$mod"
+ modprobe --show-depends "$mod" || echo "prepare: warning: module $mod unavailable" >&2
 done | awk '$1=="insmod" && !seen[$2]++ && $2 !~ /\/xfrm_algo\.ko/ {print $2}' |
 while read -r path; do
- name=$(basename "$path" .zst)
- zstd -dc "$path" > "ram/net/$name"
+ case $path in
+  *.zst) name=$(basename "$path" .zst); zstd -dc "$path" > "ram/net/$name" ;;
+  *.xz) name=$(basename "$path" .xz); xz -dc "$path" > "ram/net/$name" ;;
+  *) name=$(basename "$path"); cp "$path" "ram/net/$name" ;;
+ esac
  echo "$name"
 done > ram/net/order
 base=redroid/redroid@sha256:7b1e389bd15f37af3bcd06138f5b2ffa7cfba4332bd5ef54c53e99c2f160a15b
@@ -76,5 +90,8 @@ for path in \
  com/ibm/icu/icu4j/62.1/icu4j-62.1.jar \
  org/antlr/ST4/4.0.8/ST4-4.0.8.jar; do
  name=${path##*/}
- [[ -f "$smali/$name" ]] || curl -fLS --retry 3 -o "$smali/$name" "https://repo1.maven.org/maven2/$path"
+ if [[ ! -s "$smali/$name" ]]; then
+  curl -fLS --retry 3 -o "$smali/$name.tmp" "https://repo1.maven.org/maven2/$path"
+  mv "$smali/$name.tmp" "$smali/$name"
+ fi
 done

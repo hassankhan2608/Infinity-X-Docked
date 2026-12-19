@@ -1,4 +1,4 @@
-# Sourced by prepare, assemble, probe and package. Never share Android data.
+# Sourced by prepare, assemble, probe, package and verify-adb. Never share Android data.
 project=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 flavor=${1-vanilla}
 case "$flavor" in

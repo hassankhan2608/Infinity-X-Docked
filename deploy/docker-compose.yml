@@ -1,34 +1,43 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+    compress: "true"
+
 services:
   infinity-gapps:
     image: ghcr.io/hassankhan2608/infinity-x-docked:17-gapps
     platform: linux/arm64
     container_name: infinity-x-17-gapps
     privileged: true
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
     restart: unless-stopped
     pull_policy: always
+    stop_grace_period: 30s
+    cpus: 2.0
     mem_limit: 8g
     pids_limit: 4096
+    logging: *default-logging
     environment:
-      REDROID_GPU_MODE: guest
-      REDROID_WIDTH: "1080"
-      REDROID_HEIGHT: "2410"
-      REDROID_DPI: "420"
-      REDROID_FPS: "30"
+      INFINITY_GPU_MODE: guest
+      INFINITY_WIDTH: "1080"
+      INFINITY_HEIGHT: "2410"
+      INFINITY_DPI: "420"
+      INFINITY_FPS: "30"
+    healthcheck:
+      test: ["CMD", "/system/bin/busybox", "sh", "-c", 'test "$(/system/bin/getprop sys.boot_completed)" = 1']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 180s
     volumes:
       - infinity_gapps_data:/data
       - ./adb/adbkey.pub:/adb_keys.pub:ro
       - /dev/null:/dev/kmsg
     ports:
-      - 127.0.0.1:5557:5555
-    expose:
-      - "5555"
+      - "127.0.0.1:5557:5555"
     networks:
-      - androidnet
+      - adbnet
     labels:
       - dokploy.organization.id=1s4omkJEhxVGQC6edVO_j
       - dokploy.project.id=bsjWmqZ9Qlju8NNqtGus-
@@ -39,30 +48,37 @@ services:
       - dokploy.application=Android
       - dokploy.service=infinity-gapps
   ws-scrcpy:
-    image: ghcr.io/edoardopauletto/ws-scrcpy-plus:latest@sha256:a6f892ac3447929c1fc6192120d8b795951e746605c5812a8345d8a99c922472
+    image: ghcr.io/edoardopauletto/ws-scrcpy-plus:0.9.0@sha256:a6f892ac3447929c1fc6192120d8b795951e746605c5812a8345d8a99c922472
     platform: linux/arm64
     container_name: ws-scrcpy
     init: true
+    restart: unless-stopped
+    cpus: 0.5
     mem_limit: 256m
     pids_limit: 256
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
     depends_on:
-      - infinity-gapps
+      infinity-gapps:
+        condition: service_started
     environment:
       ADB_CONNECT: infinity-gapps:5555
       ADB_RECONNECT_INTERVAL: "15"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:8000/', r => { r.resume(); process.exit(r.statusCode < 500 ? 0 : 1); }).on('error', () => process.exit(1));"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     volumes:
       - ./adb/adbkey:/root/.android/adbkey:ro
       - ./adb/adbkey.pub:/root/.android/adbkey.pub:ro
-    expose:
-      - "8000"
     networks:
-      - androidnet
+      - adbnet
+      - webnet
     labels:
       - dokploy.organization.id=1s4omkJEhxVGQC6edVO_j
       - dokploy.project.id=bsjWmqZ9Qlju8NNqtGus-
@@ -74,17 +90,21 @@ services:
       - dokploy.service=ws-scrcpy
   caddy:
     image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-    container_name: redroid-caddy
+    container_name: infinity-caddy
+    restart: unless-stopped
+    cpus: 0.25
     mem_limit: 128m
     pids_limit: 256
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
+    logging: *default-logging
     depends_on:
-      - ws-scrcpy
+      ws-scrcpy:
+        condition: service_healthy
     environment:
       BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:?set BASIC_AUTH_PASSWORD in Dokploy}
     entrypoint:
@@ -95,18 +115,43 @@ services:
         set -eu
         HASH=$$(caddy hash-password --plaintext "$$BASIC_AUTH_PASSWORD")
         cat >/tmp/Caddyfile <<EOF
+        {
+          admin off
+        }
         :8080 {
+          header {
+            -Server
+            Strict-Transport-Security "max-age=31536000"
+            X-Content-Type-Options "nosniff"
+            Referrer-Policy "no-referrer"
+            X-Frame-Options "DENY"
+            Permissions-Policy "camera=(), microphone=(), geolocation=()"
+            Cross-Origin-Opener-Policy "same-origin"
+          }
+          request_body {
+            max_size 1MB
+          }
           basic_auth {
             admin $$HASH
           }
-          reverse_proxy ws-scrcpy:8000
+          reverse_proxy ws-scrcpy:8000 {
+            header_down -X-Powered-By
+            header_down -Via
+            header_down -Server
+          }
         }
         EOF
         exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+    healthcheck:
+      test: ["CMD-SHELL", 'wget -S -O /dev/null http://127.0.0.1:8080/ 2>&1 | grep -qE "HTTP/1\.[01] (200|401)"']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     ports:
-      - 127.0.0.1:8000:8080
+      - "127.0.0.1:8000:8080"
     networks:
-      - androidnet
+      - webnet
       - dokploy-network
     labels:
       - traefik.docker.network=dokploy-network
@@ -132,7 +177,9 @@ services:
 volumes:
   infinity_gapps_data: null
 networks:
-  androidnet:
+  adbnet:
+    driver: bridge
+  webnet:
     driver: bridge
   dokploy-network:
     external: true

@@ -47,19 +47,22 @@ jobs:
       - name: Install build dependencies
         run: |
           set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-system-arm busybox-static patchelf zstd e2fsprogs cpio \
+            busybox-static patchelf zstd e2fsprogs cpio unzip \
             openjdk-17-jre-headless curl xz-utils
           k=$(uname -r)
           if [ ! -e "/boot/vmlinuz-$k" ] || ! modinfo binder_linux >/dev/null 2>&1; then
             sudo apt-get install -y --no-install-recommends "linux-modules-extra-$k" \
-              || sudo apt-get install -y --no-install-recommends linux-modules-extra-azure || true
+              || sudo apt-get install -y --no-install-recommends linux-modules-extra-azure \
+              || { echo "No kernel modules for running kernel $k" >&2; exit 1; }
           fi
           if [ ! -e "/boot/vmlinuz-$k" ]; then
             sudo apt-get install -y --no-install-recommends "linux-image-$k" \
               || sudo apt-get install -y --no-install-recommends "linux-image-unsigned-$k" \
-              || sudo apt-get install -y --no-install-recommends linux-image-azure || true
+              || sudo apt-get install -y --no-install-recommends linux-image-azure \
+              || { echo "No kernel image for running kernel $k" >&2; exit 1; }
           fi
           ls -l "/boot/vmlinuz-$k"
           modinfo -n binder_linux
@@ -68,6 +71,7 @@ jobs:
       - name: Prepare ${{ matrix.flavor }}
         env:
           FLAVOR: ${{ matrix.flavor }}
+          INFINITY_QEMU_TOOLS: "0"
         run: |
           set -euo pipefail
           ./prepare "$FLAVOR"

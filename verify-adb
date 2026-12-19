@@ -1,42 +1,518 @@
 #!/bin/bash
-# Connect only to a loopback port forwarded from the dedicated Android host.
+# Full verification harness: ADB/device/UI checks plus optional host checks
+# (Docker markers, ws-scrcpy visibility, Caddy auth). Run on the Android host
+# with --strict-host, or from a workstation with --adb-only over an SSH tunnel
+# or tailnet ADB port (ANDROID_SERIAL=100.111.110.89:5557).
 set -euo pipefail
-source "$(dirname "$0")/variant"
-serial=127.0.0.1:5556
-if [[ $flavor == gapps ]]; then serial=127.0.0.1:5557; fi
-device() { timeout 30 adb -s "$serial" "$@"; }
-prop() { device shell getprop "$1" | tr -d '\r'; }
-timeout 5 adb disconnect "$serial" >/dev/null 2>&1 || true
-timeout 15 adb connect "$serial"
-[[ $(device get-state) == device ]]
-[[ $(prop sys.boot_completed) == 1 ]]
-[[ $(prop ro.build.version.sdk) == 37 ]]
-[[ $(prop ro.product.model) == 'Pixel 11 Pro' ]]
-[[ $(prop ro.build.fingerprint) == google/grizzly/grizzly:17/CP4A.261205.008.B2/16937301:user/release-keys ]]
-[[ $(prop ro.system.build.fingerprint) == google/generic_system_google/generic:17/CP4A.261205.008.B2/16937301:user/release-keys ]]
-[[ $(prop ro.product.model) == 'Pixel 11 Pro' ]]
-[[ $(prop init.svc.surfaceflinger) == running ]]
-packages=$(device shell pm list packages --user 0 | tr -d '\r')
-grep -qx 'package:com.android.systemui' <<< "$packages"
-for pkg in com.google.android.gms com.android.vending; do
- if [[ $flavor == gapps ]]; then
-  grep -Fxq "package:$pkg" <<< "$packages" || { echo "Missing $pkg" >&2; exit 1; }
- elif grep -Fxq "package:$pkg" <<< "$packages"; then
-  echo "Unexpected $pkg on vanilla" >&2; exit 1
- fi
+
+usage() {
+  cat <<'EOF'
+usage: verify-adb [vanilla|gapps] [--adb-only] [--strict-host]
+
+  --adb-only     skip host checks that need Docker (markers, ws-scrcpy, Caddy)
+  --strict-host  fail instead of skip when a host check cannot run
+
+Environment:
+  ANDROID_SERIAL         ADB serial (default 127.0.0.1:5556 vanilla / 5557 gapps)
+  ADB                    adb command (default: adb)
+  BOOT_WAIT              seconds to wait for sys.boot_completed=1 (default: 0)
+  EXPECT_WIDTH/HEIGHT/DPI/FPS  expected display mode (1080/2410/420/30)
+  CPU_SAMPLE_SECONDS     CpuTracker sampling window (default: 5)
+  CPUTRACKER_MAX_CPU     max allowed CpuTracker % of one core (default: 10)
+  SCREENCAP_TIMEOUT      seconds allowed for screencap (default: 120; slow over
+                         tailnet/SSH with software PNG encoding)
+  ANDROID_CONTAINER      Android container name (default infinity-x-17-<flavor>)
+  WS_SCRCPY_CONTAINER    viewer container (default: ws-scrcpy)
+  CADDY_CONTAINER        proxy container (default: infinity-caddy)
+  CADDY_URL              Caddy URL (default: http://127.0.0.1:8000)
+  CADDY_AUTH             user:password for Caddy (else BASIC_AUTH_PASSWORD or
+                         the caddy container environment)
+EOF
+}
+
+flavor=vanilla
+adb_only=0
+strict_host=0
+for arg in "$@"; do
+  case "$arg" in
+    vanilla|gapps) flavor=$arg ;;
+    --adb-only) adb_only=1 ;;
+    --strict-host) strict_host=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
 done
-device shell input keyevent KEYCODE_WAKEUP || true
-device shell wm dismiss-keyguard || true
-device shell input keyevent KEYCODE_HOME
-home=$(device shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | tail -1)
-[[ $home == */* && $home != android/* ]]
-sleep 3
-device shell input keyevent KEYCODE_HOME
-device shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep -F "${home%/*}/"
+source "$(dirname "$0")/variant" "$flavor"
+
+serial=${ANDROID_SERIAL:-127.0.0.1:5556}
+if [[ -z ${ANDROID_SERIAL:-} && $flavor == gapps ]]; then serial=127.0.0.1:5557; fi
+ADB_BIN=${ADB:-adb}
+read -r -a adb_cmd <<< "$ADB_BIN"
+device() { timeout "${ADB_TIMEOUT:-30}" "${adb_cmd[@]}" -s "$serial" "$@"; }
+prop() { device shell getprop "$1" | tr -d '\r'; }
+setting() { device shell settings get "$@" | tr -d '\r'; }
+
+passes=0
+failures=0
+skips=0
+ok() { printf 'PASS  %s\n' "$*"; passes=$((passes + 1)); }
+bad() { printf 'FAIL  %s\n' "$*" >&2; failures=$((failures + 1)); }
+skip() { printf 'SKIP  %s\n' "$*"; skips=$((skips + 1)); }
+check_eq() {
+  local label=$1 expected=$2 actual=${3-}
+  if [[ $actual == "$expected" ]]; then
+    ok "$label=$actual"
+  else
+    bad "$label: expected '$expected', got '${actual:-<empty>}'"
+  fi
+}
+check_contains() {
+  local label=$1 expected=$2 actual=${3-}
+  if [[ $actual == *"$expected"* ]]; then
+    ok "$label contains '$expected'"
+  else
+    bad "$label: expected to contain '$expected', got '${actual:-<empty>}'"
+  fi
+}
+
+container=${ANDROID_CONTAINER:-infinity-x-17-$flavor}
+viewer_container=${WS_SCRCPY_CONTAINER:-ws-scrcpy}
+caddy_container=${CADDY_CONTAINER:-infinity-caddy}
+if [[ $flavor == gapps ]]; then
+  viewer_serial=${WS_SCRCPY_SERIAL:-infinity-gapps:5555}
+else
+  viewer_serial=${WS_SCRCPY_SERIAL:-infinity-x-17-vanilla:5555}
+fi
+
+# Host-side checks need Docker *and* the Android container on this host. On a
+# workstation with only an ADB path, everything host-side is skipped cleanly.
+docker_cmd=()
+host_checks=0
+if (( ! adb_only )); then
+  if command -v docker >/dev/null 2>&1; then
+    if docker info >/dev/null 2>&1; then
+      docker_cmd=(docker)
+    elif sudo -n docker info >/dev/null 2>&1; then
+      docker_cmd=(sudo docker)
+    fi
+  fi
+  if (( ${#docker_cmd[@]} )) && "${docker_cmd[@]}" inspect "$container" >/dev/null 2>&1; then
+    host_checks=1
+  elif (( strict_host )); then
+    bad "host checks unavailable: Docker or container $container not found"
+  else
+    skip "host checks need Docker and container $container (use --adb-only on a workstation)"
+  fi
+fi
+
+timeout 5 "${adb_cmd[@]}" disconnect "$serial" >/dev/null 2>&1 || true
+if ! connect_out=$(timeout 15 "${adb_cmd[@]}" connect "$serial" 2>&1); then
+  echo "ADB connect failed for $serial: $connect_out" >&2
+  exit 1
+fi
+state=$(device get-state 2>/dev/null | tr -d '\r' || true)
+if [[ $state != device ]]; then
+  echo "ADB $serial is not online/authorized (state: ${state:-none}); check ADB key" >&2
+  exit 1
+fi
+ok "ADB connected: $serial"
+
+boot_wait=${BOOT_WAIT:-0}
+deadline=$((SECONDS + boot_wait))
+boot=
+while :; do
+  boot=$(prop sys.boot_completed || true)
+  if [[ $boot == 1 ]]; then break; fi
+  if (( SECONDS >= deadline )); then break; fi
+  sleep 5
+done
+check_eq "sys.boot_completed" 1 "$boot"
+
+# Pixel 11 Pro / grizzly / Android 17 profile.
+id=CP4A.261205.008.B2
+inc=16937301
+spl=2026-12-05
+fp=google/grizzly/grizzly:17/$id/$inc:user/release-keys
+system_fp=google/generic_system_google/generic:17/$id/$inc:user/release-keys
+uuid=9ep3sDMvnEcFfQEwfn6Kgn08I6uQDGD6fGTfd-gv1_A
+
+check_eq "ro.build.version.sdk" 37 "$(prop ro.build.version.sdk)"
+check_eq "ro.build.version.release" 17 "$(prop ro.build.version.release)"
+check_eq "ro.product.model" "Pixel 11 Pro" "$(prop ro.product.model)"
+check_eq "ro.product.brand" google "$(prop ro.product.brand)"
+check_eq "ro.product.manufacturer" Google "$(prop ro.product.manufacturer)"
+check_eq "ro.product.device" grizzly "$(prop ro.product.device)"
+check_eq "ro.product.name" grizzly "$(prop ro.product.name)"
+check_eq "ro.product.first_api_level" 37 "$(prop ro.product.first_api_level)"
+check_eq "ro.product.system.device" generic "$(prop ro.product.system.device)"
+check_eq "ro.product.system.name" generic_system_google "$(prop ro.product.system.name)"
+check_eq "ro.product.system.model" "Generic System" "$(prop ro.product.system.model)"
+check_eq "ro.build.id" "$id" "$(prop ro.build.id)"
+check_eq "ro.build.version.incremental" "$inc" "$(prop ro.build.version.incremental)"
+check_eq "ro.build.version.security_patch" "$spl" "$(prop ro.build.version.security_patch)"
+check_eq "ro.build.version.sdk_full" 37.2 "$(prop ro.build.version.sdk_full)"
+check_eq "ro.build.type" user "$(prop ro.build.type)"
+check_eq "ro.build.tags" release-keys "$(prop ro.build.tags)"
+check_eq "ro.build.user" android-build "$(prop ro.build.user)"
+check_eq "ro.build.host" 331444dd6efc "$(prop ro.build.host)"
+check_eq "ro.build.uuid" "$uuid" "$(prop ro.build.uuid)"
+check_eq "ro.board.api_level" 202604 "$(prop ro.board.api_level)"
+check_eq "ro.vendor.build.version.sdk_full" 37.2 "$(prop ro.vendor.build.version.sdk_full)"
+check_eq "ro.build.ab_update" false "$(prop ro.build.ab_update)"
+check_eq "ro.debuggable" 0 "$(prop ro.debuggable)"
+check_eq "ro.adb.secure" 1 "$(prop ro.adb.secure)"
+check_eq "ro.boot.redroid_fps" "${EXPECT_FPS:-30}" "$(prop ro.boot.redroid_fps)"
+check_eq "debug.stagefright.c2-poolmask" 327680 "$(prop debug.stagefright.c2-poolmask)"
+check_eq "ro.build.fingerprint" "$fp" "$(prop ro.build.fingerprint)"
+check_eq "ro.system.build.fingerprint" "$system_fp" "$(prop ro.system.build.fingerprint)"
+for p in ro.product.build.fingerprint ro.system_ext.build.fingerprint \
+         ro.vendor.build.fingerprint ro.odm.build.fingerprint \
+         ro.vendor_dlkm.build.fingerprint; do
+  check_eq "$p" "$fp" "$(prop "$p")"
+done
+# The container has no verified boot or TEE; boot state must not claim green/locked.
+check_eq "ro.boot.verifiedbootstate" orange "$(prop ro.boot.verifiedbootstate)"
+check_eq "ro.boot.vbmeta.device_state" unlocked "$(prop ro.boot.vbmeta.device_state)"
+check_eq "ro.boot.flash.locked" 0 "$(prop ro.boot.flash.locked)"
+if [[ -n $(prop ro.appcompat_override.ro.boot.verifiedbootstate) ]]; then
+  bad "ro.appcompat_override.ro.boot.verifiedbootstate is still present"
+else
+  ok "ro.appcompat_override.ro.boot.verifiedbootstate absent"
+fi
+check_eq "init.svc.surfaceflinger" running "$(prop init.svc.surfaceflinger)"
+check_eq "init.svc.zygote" running "$(prop init.svc.zygote)"
+
+# Display size, density and active refresh rate.
+width=${EXPECT_WIDTH:-1080}
+height=${EXPECT_HEIGHT:-2410}
+dpi=${EXPECT_DPI:-420}
+fps=${EXPECT_FPS:-30}
+wm_size=$(device shell wm size | tr -d '\r')
+physical_size=$(grep '^Physical size:' <<< "$wm_size" | head -1 || true)
+override_size=$(grep '^Override size:' <<< "$wm_size" || true)
+check_eq "wm physical size" "Physical size: ${width}x${height}" "$physical_size"
+if [[ -n $override_size ]]; then bad "wm override size active: $override_size"; else ok "wm override size absent"; fi
+wm_density=$(device shell wm density | tr -d '\r')
+physical_dpi=$(grep '^Physical density:' <<< "$wm_density" | head -1 || true)
+override_dpi=$(grep '^Override density:' <<< "$wm_density" || true)
+check_eq "wm physical density" "Physical density: $dpi" "$physical_dpi"
+if [[ -n $override_dpi ]]; then bad "wm override density active: $override_dpi"; else ok "wm override density absent"; fi
+active_mode=$(device shell dumpsys SurfaceFlinger | tr -d '\r' | grep -m1 'activeMode=' || true)
+check_contains "SurfaceFlinger activeMode" \
+  "resolution=${width}x${height}, vsyncRate=${fps}.00 Hz, dpi=${dpi}.00x${dpi}.00" \
+  "$active_mode"
+
+# UI defaults: 3-button navigation, animations off, blurs disabled, no keyguard.
+check_eq "secure navigation_mode" 0 "$(setting secure navigation_mode)"
+overlays=$(device shell cmd overlay list | tr -d '\r')
+if grep -qx '\[x\] com.android.internal.systemui.navbar.threebutton' <<< "$overlays"; then
+  ok "overlay threebutton enabled"
+else
+  bad "overlay threebutton is not enabled"
+fi
+if grep -qx '\[ \] com.android.internal.systemui.navbar.gestural' <<< "$overlays"; then
+  ok "overlay gestural disabled"
+else
+  bad "overlay gestural is not disabled"
+fi
+for key in window_animation_scale transition_animation_scale animator_duration_scale; do
+  check_eq "global $key" 0.0 "$(setting global "$key")"
+done
+check_eq "global disable_window_blurs" 1 "$(setting global disable_window_blurs)"
+check_eq "lockscreen disabled" true "$(device shell locksettings get-disabled | tr -d '\r')"
+check_eq "Lineage trust_warnings" 4 "$(setting --lineage secure trust_warnings)"
+window_dump=$(device shell dumpsys window | tr -d '\r')
+if grep -q 'mBlurEnabled=false' <<< "$window_dump"; then
+  ok "WindowManager mBlurEnabled=false"
+else
+  bad "WindowManager mBlurEnabled is not false"
+fi
+
+# disable_secure_windows both as a setting and as effective WindowManager state.
+check_eq "secure disable_secure_windows" 1 "$(setting secure disable_secure_windows)"
+secure_state=$(grep -m1 'mDisableSecureWindows=' <<< "$window_dump" || true)
+check_contains "WindowManager mDisableSecureWindows" "mDisableSecureWindows=true" "$secure_state"
+
+# Package set and lean-disabled applications.
+packages=$(device shell pm list packages --user 0 | tr -d '\r' | sed 's/^package://' | sort -u)
+has_pkg() { grep -qx "$1" <<< "$packages"; }
+disabled=$(device shell pm list packages -d --user 0 | tr -d '\r' | sed 's/^package://' | sort -u)
+is_disabled() { grep -qx "$1" <<< "$disabled"; }
+if has_pkg com.android.systemui; then ok "package present: com.android.systemui"; else bad "missing com.android.systemui"; fi
+if has_pkg com.android.launcher3; then ok "package present: com.android.launcher3"; else bad "missing com.android.launcher3"; fi
+
+if [[ $flavor == gapps ]]; then
+  for pkg in com.google.android.gms com.android.vending com.google.android.gsf \
+             com.google.android.inputmethod.latin com.google.android.webview com.android.chrome \
+             com.google.android.contacts; do
+    if has_pkg "$pkg"; then ok "package present: $pkg"; else bad "missing $pkg"; fi
+    if is_disabled "$pkg"; then bad "core package is disabled: $pkg"; fi
+  done
+  if has_pkg com.google.android.as.oss; then
+    bad "Astrea package present: com.google.android.as.oss"
+  else
+    ok "Astrea package absent: com.google.android.as.oss"
+  fi
+  if has_pkg com.google.android.markup && ! is_disabled com.google.android.markup; then
+    ok "screenshot markup enabled: com.google.android.markup"
+  else
+    bad "screenshot markup missing or disabled"
+  fi
+else
+  for pkg in com.google.android.gms com.android.vending; do
+    if has_pkg "$pkg"; then bad "unexpected $pkg on vanilla"; else ok "absent on vanilla: $pkg"; fi
+  done
+fi
+
+common_lean=(
+  com.android.dialer
+  com.android.messaging
+  com.android.server.telecomui
+  com.android.cellbroadcastreceiver
+  com.android.cellbroadcastreceiver.module
+  com.android.smspush
+  com.android.bips
+  com.android.musicfx
+  com.android.egg
+  com.android.dreams.basic
+  com.android.dreams.phototable
+  com.android.wallpaper.livepicker
+  com.android.wallpaperbackup
+  com.android.printspooler
+  com.android.bluetoothmidiservice
+  com.android.simappdialog
+  com.android.stk
+  com.android.devicediagnostics
+  com.android.dynsystem
+)
+gapps_lean=(
+  com.google.android.googlequicksearchbox
+  com.google.android.apps.turbo
+  com.google.android.turboadapter
+  com.google.android.gms.location.history
+  com.google.android.configupdater
+  com.google.android.partnersetup
+  com.google.android.settings.intelligence
+  com.google.android.projection.gearhead
+  com.google.android.apps.restore
+  com.google.android.apps.setupwizard.searchselector
+  com.google.android.apps.work.clouddpc
+  com.google.android.flipendo
+  com.google.android.apps.aiwallpapers
+  com.google.android.apps.emojiwallpaper
+  com.google.android.apps.magicportrait
+  com.google.android.tag
+  com.google.android.as
+  com.google.android.apps.wellbeing
+  com.google.android.printservice.recommendation
+  com.google.android.apps.googlecamera.fishfood
+  com.google.android.wallpaper.effects
+  com.google.android.setupwizard
+  com.google.android.pixel.setupwizard
+  android.autoinstalls.config.google.nexus
+  com.google.android.marvin.talkback
+  com.google.android.accessibility.switchaccess
+)
+lean=("${common_lean[@]}")
+if [[ $flavor == gapps ]]; then lean+=("${gapps_lean[@]}"); fi
+enabled_lean=()
+for pkg in "${lean[@]}"; do
+  if has_pkg "$pkg" && ! is_disabled "$pkg"; then enabled_lean+=("$pkg"); fi
+done
+if (( ${#enabled_lean[@]} == 0 )); then
+  ok "lean packages absent or disabled (${#lean[@]} checked)"
+else
+  bad "lean packages still enabled: ${enabled_lean[*]}"
+fi
+
+# Provisioning settings and first-boot markers.
+check_eq "global device_provisioned" 1 "$(setting global device_provisioned)"
+check_eq "secure user_setup_complete" 1 "$(setting secure user_setup_complete)"
+check_eq "activity_manager max_cached_processes" 32 "$(device shell /system/bin/device_config get activity_manager max_cached_processes | tr -d '\r')"
+if (( host_checks )); then
+  for marker in /data/misc/infinity-nav-initialized \
+                /data/misc/infinity-secure-windows-v1 \
+                /data/misc/infinity-apps-lean-v3 \
+                /data/misc/infinity-trust-warnings-v1; do
+    if "${docker_cmd[@]}" exec "$container" test -f "$marker"; then
+      ok "provisioning marker present: $marker"
+    else
+      bad "provisioning marker missing: $marker"
+    fi
+  done
+fi
+
+# Container networking and internet reachability.
+ip_rule=$(device shell /system/bin/busybox ip rule show 2>/dev/null | tr -d '\r' || true)
+if grep -q '^30000:' <<< "$ip_rule"; then
+  ok "netd/eth0 policy rule 30000 present"
+else
+  bad "policy rule 30000 missing (unmarked eth0 traffic may fail)"
+fi
+if device shell ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1; then
+  ok "ping 1.1.1.1 succeeded"
+else
+  bad "ping 1.1.1.1 failed"
+fi
+if device shell ping -c 1 -W 3 google.com >/dev/null 2>&1; then
+  ok "ping google.com (DNS) succeeded"
+else
+  bad "ping google.com (DNS) failed"
+fi
+
+# system_server CpuTracker thread: sample utime+stime to catch the 100% spin.
+system_pid=$(device shell pidof system_server | tr -d '\r' || true)
+if [[ -z $system_pid ]]; then
+  bad "system_server is not running"
+else
+  ok "system_server pid=$system_pid"
+  tid=$(device shell "grep -l '^CpuTracker$' /proc/$system_pid/task/*/comm 2>/dev/null | head -1" \
+        | tr -d '\r' | awk -F/ '{print $(NF-1)}' || true)
+  if [[ -z $tid ]]; then
+    bad "system_server CpuTracker thread not found"
+  else
+    ticks() {
+      device shell "cat /proc/$system_pid/task/$tid/stat" | tr -d '\r' \
+        | awk '{print $14 + $15}'
+    }
+    sample=${CPU_SAMPLE_SECONDS:-5}
+    max_cpu=${CPUTRACKER_MAX_CPU:-10}
+    t0=$(ticks || true)
+    sleep "$sample"
+    t1=$(ticks || true)
+    if [[ $t0 =~ ^[0-9]+$ && $t1 =~ ^[0-9]+$ ]]; then
+      delta=$((t1 - t0))
+      pct=$((delta / sample))
+      if (( pct <= max_cpu )); then
+        ok "CpuTracker CPU=${pct}% over ${sample}s (tid $tid, max ${max_cpu}%)"
+      else
+        bad "CpuTracker CPU=${pct}% over ${sample}s exceeds ${max_cpu}% (tid $tid)"
+      fi
+    else
+      bad "could not read CpuTracker CPU ticks (t0='${t0:-}', t1='${t1:-}')"
+    fi
+  fi
+fi
+
+# GMS and Play Store: present, running, and Play Store launches to foreground.
+if [[ $flavor == gapps ]]; then
+  gms_ver=$(device shell 'dumpsys package com.google.android.gms 2>/dev/null | grep -m1 versionName=' | tr -d '\r' | sed 's/^ *//' || true)
+  play_ver=$(device shell 'dumpsys package com.android.vending 2>/dev/null | grep -m1 versionName=' | tr -d '\r' | sed 's/^ *//' || true)
+  ok "GMS version: ${gms_ver:-unknown}; Play Store version: ${play_ver:-unknown}"
+
+  device shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  device shell am force-stop com.android.vending >/dev/null 2>&1 || true
+  launch_out=$(device shell am start -W -a android.intent.action.MAIN \
+    -c android.intent.category.LAUNCHER -p com.android.vending 2>&1 | tr -d '\r' || true)
+  resumed=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    resumed=$(device shell dumpsys activity activities | tr -d '\r' \
+      | grep -E 'mResumedActivity|topResumedActivity' \
+      | grep -m1 'com.android.vending/' || true)
+    if [[ -n $resumed ]]; then break; fi
+    sleep 1
+  done
+  if [[ -n $resumed ]]; then
+    ok "Play Store foreground: $resumed"
+  else
+    bad "Play Store did not reach foreground; am start output: ${launch_out:-<empty>}"
+  fi
+  vending_pid=$(device shell pidof com.android.vending | tr -d '\r' || true)
+  if [[ -n $vending_pid ]]; then
+    ok "Play Store running pid=$vending_pid"
+  else
+    bad "Play Store process not running"
+  fi
+  gms_pid=$(device shell pidof com.google.android.gms | tr -d '\r' || true)
+  if [[ -n $gms_pid ]]; then
+    ok "GMS running pid=$gms_pid"
+  else
+    bad "GMS process not running"
+  fi
+  device shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  sleep 2
+fi
+
+# Crash buffer must be empty after boot/launches.
+crash_count=$(device shell "logcat -b crash -d | tr -d '\r' | grep -v '^--------- beginning of ' | grep -v '^$' | wc -l" \
+  | tr -d ' \r' || true)
+check_eq "crash buffer entries" 0 "${crash_count:-unknown}"
+
+# Home/launcher foreground and screenshot.
+device shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+device shell wm dismiss-keyguard >/dev/null 2>&1 || true
+device shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+home=$(device shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
+  -c android.intent.category.HOME | tr -d '\r' | tail -1)
+if [[ $home == */* && $home != android/* ]]; then
+  ok "HOME activity: $home"
+else
+  bad "unexpected HOME activity: ${home:-<empty>}"
+fi
+resumed=
+for _ in 1 2 3 4 5 6; do
+  device shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  if resumed=$(device shell dumpsys activity activities | tr -d '\r' \
+      | grep -E 'mResumedActivity|topResumedActivity' | grep -F "${home%/*}/"); then
+    break
+  fi
+  sleep 2
+done
+if [[ -n ${home:-} && $home == */* ]] && grep -Fq "${home%/*}/" <<< "${resumed:-}"; then
+  ok "launcher foreground: $home"
+else
+  bad "launcher not foreground; expected ${home:-<unknown>}, got: ${resumed:-<empty>}"
+fi
+
 mkdir -p "$out"
 shot=$(mktemp "$out/display.XXXXXX")
 trap 'rm -f "$shot"' EXIT
-device exec-out screencap -p > "$shot"
-[[ $(file -b --mime-type "$shot") == image/png ]]
-mv "$shot" "$out/display.png"
-printf '%s: %s, screenshot %s/display.png\n' "$serial" "$home" "$out"
+if timeout "${SCREENCAP_TIMEOUT:-120}" "${adb_cmd[@]}" -s "$serial" exec-out screencap -p > "$shot" 2>/dev/null \
+   && [[ $(od -An -tx1 -N8 "$shot" | tr -d ' \n') == 89504e470d0a1a0a ]]; then
+  mv "$shot" "$out/display.png"
+  ok "screenshot saved: $out/display.png"
+else
+  bad "screencap did not produce a PNG"
+fi
+
+# Host checks: ws-scrcpy device visibility and Caddy 401/200.
+if (( host_checks )); then
+  if "${docker_cmd[@]}" inspect "$viewer_container" >/dev/null 2>&1; then
+    viewer_devices=$(timeout 15 "${docker_cmd[@]}" exec "$viewer_container" adb devices 2>/dev/null \
+      | tr -d '\r' || true)
+    if grep -Eq "^${viewer_serial}[[:space:]]+device$" <<< "$viewer_devices"; then
+      ok "ws-scrcpy sees $viewer_serial as device"
+    else
+      bad "ws-scrcpy does not list $viewer_serial as device: $(tr '\n' ';' <<< "$viewer_devices")"
+    fi
+  else
+    bad "viewer container $viewer_container not found"
+  fi
+
+  caddy_url=${CADDY_URL:-http://127.0.0.1:8000}
+  curl_max=${CURL_MAX_TIME:-10}
+  noauth=$(curl -sS --max-time "$curl_max" -o /dev/null -w '%{http_code}' \
+    "$caddy_url/" 2>/dev/null || true)
+  check_eq "Caddy unauthenticated HTTP status" 401 "$noauth"
+
+  creds=${CADDY_AUTH:-}
+  if [[ -z $creds && -n ${BASIC_AUTH_PASSWORD:-} ]]; then
+    creds="admin:$BASIC_AUTH_PASSWORD"
+  fi
+  if [[ -z $creds ]] && "${docker_cmd[@]}" inspect "$caddy_container" >/dev/null 2>&1; then
+    caddy_password=$("${docker_cmd[@]}" inspect \
+      --format '{{range .Config.Env}}{{println .}}{{end}}' "$caddy_container" 2>/dev/null \
+      | sed -n 's/^BASIC_AUTH_PASSWORD=//p' | head -1)
+    if [[ -n $caddy_password ]]; then creds="admin:$caddy_password"; fi
+  fi
+  if [[ -n $creds ]]; then
+    auth=$(curl -sS --max-time "$curl_max" -u "$creds" -o /dev/null -w '%{http_code}' \
+      "$caddy_url/" 2>/dev/null || true)
+    check_eq "Caddy authenticated HTTP status" 200 "$auth"
+  else
+    bad "Caddy credentials unavailable (set CADDY_AUTH or BASIC_AUTH_PASSWORD)"
+  fi
+fi
+
+printf '\n%s passed, %s failed, %s skipped\n' "$passes" "$failures" "$skips"
+(( failures == 0 ))

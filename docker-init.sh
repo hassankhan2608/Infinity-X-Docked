@@ -9,11 +9,20 @@ $BB mkdir -p /dev/block /dev/mapper /dev/block/mapper
 if [ ! -e /dev/loop-control ]; then
   $BB mknod -m 660 /dev/loop-control c 10 237
 fi
-i=0
-while [ "$i" -lt 1024 ]; do
-  [ -e "/dev/block/loop$i" ] || $BB mknod -m 600 "/dev/block/loop$i" b 7 "$i"
-  i=$((i + 1))
-done
+# Loop minors are host-global and can be any number up to 1023; create nodes
+# in four parallel workers instead of 1024 sequential forks.
+create_loops() {
+  i=$1
+  while [ "$i" -lt 1024 ]; do
+    [ -e "/dev/block/loop$i" ] || $BB mknod -m 600 "/dev/block/loop$i" b 7 "$i"
+    i=$((i + 4))
+  done
+}
+create_loops 0 &
+create_loops 1 &
+create_loops 2 &
+create_loops 3 &
+wait
 if [ ! -e /dev/mapper/control ]; then
   $BB mknod -m 660 /dev/mapper/control c 10 236
 fi
@@ -21,7 +30,12 @@ $BB ln -sfn /dev/mapper/control /dev/device-mapper
 
 # A fresh binderfs gives this container its own Binder context manager.
 $BB mkdir -p /dev/.infinity-binderfs
-$BB mount -t binder -o stats=global binder /dev/.infinity-binderfs >/dev/null 2>&1 || true
+if ! $BB mount -t binder -o stats=global binder /dev/.infinity-binderfs >/dev/null 2>&1; then
+  if [ ! -e /dev/.infinity-binderfs/binder ]; then
+    echo "infinity-entrypoint: binderfs mount failed; load binder_linux on the host" >&2
+    exit 1
+  fi
+fi
 for dev in binder hwbinder vndbinder; do
   $BB chmod 0666 "/dev/.infinity-binderfs/$dev" 2>/dev/null || true
   $BB ln -sfn "/dev/.infinity-binderfs/$dev" "/dev/$dev"
@@ -38,27 +52,38 @@ if [ -f /adb_keys.pub ]; then
   $BB chmod 640 /data/misc/adb/adb_keys
 fi
 
+# INFINITY_* variables are the documented names; REDROID_* stay accepted for
+# older Compose files. The androidboot.redroid_* argument names themselves are
+# read by vendor hooks and must not change.
+gpu_mode=${INFINITY_GPU_MODE:-${REDROID_GPU_MODE:-guest}}
+gpu_node=${INFINITY_GPU_NODE:-${REDROID_GPU_NODE:-}}
+width=${INFINITY_WIDTH:-${REDROID_WIDTH:-1080}}
+height=${INFINITY_HEIGHT:-${REDROID_HEIGHT:-2410}}
+dpi=${INFINITY_DPI:-${REDROID_DPI:-420}}
+fps=${INFINITY_FPS:-${REDROID_FPS:-30}}
 gpu_node_arg=
-if [ -n "${REDROID_GPU_NODE:-}" ]; then
-  gpu_node_arg="androidboot.redroid_gpu_node=${REDROID_GPU_NODE}"
+if [ -n "$gpu_node" ]; then
+  gpu_node_arg="androidboot.redroid_gpu_node=${gpu_node}"
 fi
 
-# Keep container writes to these host-global proc files from affecting the VPS.
-for p in /proc/sysrq-trigger /proc/sys/kernel/modprobe /proc/sys/kernel/core_pattern /proc/sys/kernel/hotplug; do
+# Keep container writes to these host-global proc files and /dev/kmsg from
+# affecting the VPS.
+for p in /proc/sysrq-trigger /proc/sys/kernel/modprobe /proc/sys/kernel/core_pattern /proc/sys/kernel/hotplug /dev/kmsg; do
   if [ -e "$p" ]; then
     $BB mount --bind /dev/null "$p" >/dev/null 2>&1 || true
   fi
 done
 
 exec /init qemu=1 \
+  ro.hw_timeout_multiplier=2 \
   androidboot.hardware=redroid \
   androidboot.use_memfd=1 \
-  androidboot.redroid_gpu_mode="${REDROID_GPU_MODE:-guest}" \
+  androidboot.redroid_gpu_mode="${gpu_mode}" \
   $gpu_node_arg \
-  androidboot.redroid_width="${REDROID_WIDTH:-1080}" \
-  androidboot.redroid_height="${REDROID_HEIGHT:-2410}" \
-  androidboot.redroid_dpi="${REDROID_DPI:-420}" \
-  androidboot.redroid_fps="${REDROID_FPS:-30}" \
+  androidboot.redroid_width="${width}" \
+  androidboot.redroid_height="${height}" \
+  androidboot.redroid_dpi="${dpi}" \
+  androidboot.redroid_fps="${fps}" \
   ro.product.brand=google \
   ro.product.manufacturer=Google \
   ro.product.device=grizzly \

@@ -1,26 +1,118 @@
 #!/bin/bash
-# Offline import only. Never run a privileged candidate on a shared host.
+# Build the Docker image from expanded.img. The image is loop-mounted read-only
+# with a host overlayfs upper layer, so expanded.img is never modified and
+# reruns are clean (the old QEMU export path is left in export-init for
+# reference only).
 set -euo pipefail
 source "$(dirname "$0")/variant"
 cd "$out/vm"
 work=$(mktemp -d "$PWD/export.XXXXXX")
-trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/ram"/{bin,dev,proc,sys,lower,root,rw}
-cp ram/bin/busybox "$work/ram/bin/"
-ln ram/port.tar ram/overlay.ko "$work/ram/"
-install -m755 "$project/export-init" "$work/ram/init"
-(cd "$work/ram" && find . -print0 | cpio --quiet --null -o -H newc -R 0:0) > "$work/initrd"
-truncate -s "$(( $(stat -c %s expanded.img) + 536870912 ))" "$work/root.tar"
-LD_LIBRARY_PATH=$PWD/tools/usr/lib/aarch64-linux-gnu timeout 1200 nice -n 18 tools/usr/bin/qemu-system-aarch64 \
- -machine virt,accel=tcg -cpu max -smp 1 -m 1536 -nodefaults -display none -serial stdio -monitor none -nic none -no-reboot \
- -kernel Image -initrd "$work/initrd" -append 'console=ttyAMA0 panic=1 loglevel=4' \
- -drive file=expanded.img,format=raw,if=virtio,readonly=on \
- -drive file="$work/root.tar",format=raw,if=virtio > export.log 2>&1
-grep -q '^INFINITY_EXPORT_COMPLETE' export.log || { tail -20 export.log; exit 1; }
-tar tf "$work/root.tar" ./system/bin/init ./vendor/bin/binder_alloc ./system/apex/com.android.art.apex
+lower=$work/lower
+upper=$work/upper
+workdir=$work/work
+merged=$work/merged
+cleanup() {
+ sudo umount "$merged" 2>/dev/null || true
+ sudo umount "$lower" 2>/dev/null || true
+ sudo rm -rf "$work"
+}
+trap cleanup EXIT
+sudo mkdir -p "$lower" "$upper" "$workdir" "$merged"
+sudo mount -o loop,ro,noload expanded.img "$lower"
+sudo mount -t overlay overlay -o "lowerdir=$lower,upperdir=$upper,workdir=$workdir" "$merged"
+# Apply the container overlay (patched services.jar, bootstrap libs, scripts).
+sudo tar --numeric-owner -xf ram/port.tar -C "$merged"
+sudo mkdir -p "$merged/ipc" "$merged/tmp" "$merged/data"
+
+# Remove files that are useless in this container or already disabled by
+# infinity-net.sh, so they never reach the image (~1 GiB smaller) and first
+# boot has less work. They cannot be restored with pm enable afterwards.
+# Keep in sync with the lean list in infinity-net.sh; do not strip Markup,
+# Contacts, GMS, Play Store, Gboard, launcher or lineagetrust/settings bits.
+strip=(
+ system/system_ext/apex/com.android.vndk.v28.apex
+ system/system_ext/apex/com.android.vndk.v29.apex
+ system/system_ext/apex/com.android.vndk.v30.apex
+ system/system_ext/apex/com.android.vndk.v31.apex
+ system/system_ext/apex/com.android.vndk.v32.apex
+ system/system_ext/apex/com.android.vndk.v33.apex
+ system/system_ext/apex/com.android.vndk.v34.apex
+ system/product/priv-app/Dialer
+ system/product/app/messaging
+ system/priv-app/CellBroadcastLegacyApp
+ system/system_ext/app/WAPPushManager
+ system/priv-app/BuiltInPrintService
+ system/priv-app/MusicFX
+ system/product/priv-app/Velvet
+ system/product/priv-app/TurboPrebuilt
+ system/system_ext/priv-app/TurboAdapter_NoBatt
+ system/product/app/LocationHistoryPrebuilt
+ system/product/priv-app/ConfigUpdater
+ system/product/priv-app/PartnerSetupPrebuilt
+ system/product/priv-app/SettingsIntelligenceGooglePrebuilt
+ system/product/priv-app/AndroidAutoStubPrebuilt
+ system/product/priv-app/GoogleRestorePrebuilt-v1007163
+ system/product/app/DevicePolicyPrebuilt-v10572820
+ system/system_ext/app/Flipendo
+ system/product/app/WallpaperAIPrebuilt_10000372
+ system/product/app/WallpaperEmojiPrebuilt-foldable-wallpaper
+ system/system_ext/priv-app/MagicPortraitWallpapers
+ system/priv-app/TagGoogle
+ system/product/priv-app/DevicePersonalizationAiAiPrebuiltPixel2025
+ system/product/priv-app/WellbeingPrebuilt
+ system/product/priv-app/SearchSelectorPrebuilt
+ system/app/GooglePrintRecommendationService
+ system/product/app/ApertureLensLauncher
+ system/product/priv-app/WallpaperEffect
+ system/product/app/talkback
+ system/product/app/SwitchAccessPrebuilt_1.17.0.877181440
+ system/app/EasterEgg
+ system/app/BasicDreams
+ system/product/app/PhotoTable
+ system/priv-app/LiveWallpapersPicker
+ system/app/WallpaperBackup
+ system/app/PrintSpooler
+ system/app/BluetoothMidiService
+ system/app/SimAppDialog
+ system/app/Stk
+ system/priv-app/DeviceDiagnostics
+ system/priv-app/DynamicSystemInstallationService
+ system/system_ext/usr/share/vim
+ system/system_ext/etc/terminfo
+ system/product/usr/srec
+ system/system_ext/priv-app/FaceUnlock
+ system/product/fonts/IosEmoji.ttf
+ system/product/fonts/SamsungColorEmoji.ttf
+ system/product/etc/fonts_customization_emoji_ios.xml
+ system/product/etc/fonts_customization_emoji_samsung.xml
+ system/lib64/libclang_rt.asan-aarch64-android.so
+ system/lib64/libclang_rt.ubsan_standalone-aarch64-android.so
+)
+for p in "${strip[@]}"; do
+ sudo rm -rf --one-file-system "${merged:?}/$p"
+done
+# Keep only the current default sounds; vendor defaults name Ring_Synth_04 and
+# OnTheHunt, the GSI reports Your_new_adventure/Eureka/Fresh_start.
+sudo find "$merged/system/product/media/audio/ringtones" -type f \
+ ! -name Your_new_adventure.ogg ! -name Ring_Synth_04.ogg -delete
+sudo find "$merged/system/product/media/audio/notifications" -type f \
+ ! -name Eureka.ogg ! -name OnTheHunt.ogg -delete
+sudo find "$merged/system/product/media/audio/alarms" -type f \
+ ! -name Fresh_start.ogg -delete
+
+test -x "$merged/system/bin/init"
+test -x "$merged/vendor/bin/binder_alloc"
+test -f "$merged/system/apex/com.android.art.apex"
+test -x "$merged/system/bin/infinity-entrypoint"
+test -f "$merged/system/framework/services.jar"
+test -x "$merged/system/bin/phh-on-boot.sh"
+[[ $flavor != gapps ]] || test -f "$merged/system/product/priv-app/GmsCore/GmsCore.apk"
+[[ $flavor != gapps ]] || test -f "$merged/system/product/priv-app/Phonesky/Phonesky.apk"
+
 image=infinity-x-docked:17-$flavor
-sudo docker image import --platform linux/arm64 \
- --change 'ENTRYPOINT ["/system/bin/infinity-entrypoint"]' \
- --change 'LABEL org.opencontainers.image.description="Infinity-X 4.3 Android 17 ARM64 container for ARM64 Linux hosts with Binder; Pixel 11 Pro test profile. Test before production use."' \
- "$work/root.tar" "$image"
+sudo tar --numeric-owner -C "$merged" -cf - . |
+ sudo docker image import --platform linux/arm64 \
+  --change 'ENTRYPOINT ["/system/bin/infinity-entrypoint"]' \
+  --change 'LABEL org.opencontainers.image.description="Infinity-X 4.3 Android 17 ARM64 container for ARM64 Linux hosts with Binder; Pixel 11 Pro test profile. Test before production use."' \
+  - "$image"
 sudo docker image inspect "$image" --format '{{.Os}}/{{.Architecture}} {{.Size}} {{json .Config.Entrypoint}}'

@@ -17,12 +17,12 @@ isolated QEMU boot tests, and fixed in `assemble` / `docker-init.sh`.
 - **Keystore Binder ABI:** Android 17 Keystore and its AAID/KeyMint adapters
   need newer Binder symbols than Redroid's Android 16 Binder library. The
   linker rejected the first attempt to use an absolute private library path.
-  - Fix: a private `/system/lib64/redroid-keystore` set holds the compatible
+  - Fix: a private `/system/lib64/infinity-keystore` set holds the compatible
     Binder NDK plus the Keystore adapters; `keystore2` gets a service-local
     `LD_LIBRARY_PATH`. Android 17's `keystore2` binary and database are kept.
 - **Bootstrap libraries:** Android 17 `init`/`servicemanager` need fmt symbols
   absent from Redroid's libbase. `init` and `servicemanager` are given a private
-  `/system/lib64/redroid-init` rpath closure. `servicemanager` uses the
+  `/system/lib64/infinity-init` rpath closure. `servicemanager` uses the
   container-compatible SELinux client.
 - **Host-kernel protection:** Android init.rc contains writes to host-wide
   `/proc/sys/kernel/*`, `/proc/sys/vm/*`, `/sys/power/*` and later exposes
@@ -58,7 +58,7 @@ Apex loader opens `/dev/loop-control`, attaches a loop device and expects
 `/dev/block/loopN`; it also opens `/dev/device-mapper`. QEMU guest-init had
 created these nodes manually, masking the issue.
 
-Fix: `docker-init.sh` creates `/dev/block/loop0..127` as block 7:N nodes and
+Fix: `docker-init.sh` creates `/dev/loop-control` and `/dev/block/loop0..1023` as block 7:N nodes and
 `/dev/mapper/control` (char 10:236) plus `/dev/device-mapper`. On the test host
 snap loops occupied 0..43; loop-control allocated a free minor. With these
 nodes, `apexd-bootstrap` succeeds and Android mounts the APEXes.
@@ -171,9 +171,9 @@ method already runs at startup and on change. `infinity-net.sh` then sets
 `/data/misc/infinity-secure-windows-v1`). Revert with
 `settings put secure disable_secure_windows 0`.
 
-### 15 Hz display mode (main remaining lag cause)
+### Display mode and refresh rate
 
-SurfaceFlinger on the A17 containers reported:
+SurfaceFlinger on the A17 containers initially reported:
 
 ```text
 activeMode={resolution=720x1280, vsyncRate=15.00 Hz, dpi=320.00x320.00}
@@ -183,19 +183,18 @@ while A16 Redroid reported 60.00 Hz. `hwcomposer.redroid.so` reads
 `ro.boot.redroid_width/height/dpi/fps`; the A17 entrypoint did not pass them, so Redroid's
 composer used its 15 Hz default. Fix:
 
-- `docker-init.sh` now defaults `androidboot.redroid_width=720`,
-  `height=1280`, `dpi=320`, `fps=60` (overridable with `REDROID_WIDTH/HEIGHT/DPI/FPS`).
-- The Dokploy Compose services pass the same arguments explicitly.
-- `infinity-net.sh` defaults fresh volumes to 3-button navigation, zero animation scales,
-  window blurs disabled, lock screen disabled, stay-awake enabled, and clears the
-  Lineage Trust SELinux alert (`trust_warnings=4` via `--lineage` + `lineagetrust` cancel).
-  It also cancels the alert after a 4s post-boot grace period to cover the
-  TrustInterfaceService `PHASE_BOOT_COMPLETED` race.
+- `docker-init.sh` now defaults to `1080x2410`, `420 dpi`, `30 Hz` (Pixel 11 Pro stock default
+  render mode), overridable with `INFINITY_WIDTH/HEIGHT/DPI/FPS` (`REDROID_*` still accepted).
+- The Dokploy Compose service passes `INFINITY_*` explicitly. 30 Hz matches Holtdroid's
+  `fps=30` default; 60 Hz measurably increased SwiftShader frame drops on this CPU-only host.
+- `infinity-net.sh` installs the `eth0` policy rule first, caps cached processes at 32 via
+  sticky DeviceConfig, and on a fresh volume sets 3-button navigation, zero animation scales,
+  window blurs disabled, lock screen disabled, stay-awake enabled, and clears the Lineage
+  Trust SELinux alert (`trust_warnings=4` via `--lineage` + `lineagetrust` cancel once per
+  volume, marker `/data/misc/infinity-trust-warnings-v1`).
 
-After the 60 Hz + UI tuning recreate: SurfaceFlinger `60.00 Hz`; cold Settings launch
-1.48s vanilla / 1.69s GApps; frame stats 50th percentile 11-16ms, 90th 65-85ms
-(small sample); remaining jank is software ANGLE/SwiftShader rendering and shared VPS load.
-A custom ROM build does not remove the software-GPU limit.
+Remaining jank is software ANGLE/SwiftShader rendering and shared VPS load. A custom ROM
+build does not remove the software-GPU limit.
 
 ### Fresh-volume boot failure after host loop numbers pass 127
 
@@ -217,11 +216,18 @@ animations 0, lock screen disabled, trust_warnings=4, crash buffer 0.
   and invoking `service call lineagetrust 2 i32 1`; other Trust warnings remain enabled.
 - `patch-profile.sh` patches all partition `build.prop` files to consistent Pixel 11 Pro
   (`grizzly`) values: model, brand, manufacturer, device/name, board, first API 37, build ID
-  `CD1A.260714.001.A9`, incremental `15938155`, description
-  `grizzly-user 17 CD1A.260714.001.A9 15938155 release-keys`, and matching fingerprints for
-  product/system/system_ext/odm/vendor/vendor_dlkm. `ro.boot.verifiedbootstate=green` and
-  `vbmeta.device_state=locked` already come from the vendor bootstrap; hardware-backed
-  attestation is still not possible.
+  `CP4A.261205.008.B2`, incremental `16937301`, SPL `2026-12-05`, description
+  `generic_system_google-user 17 CP4A.261205.008.B2 16937301 release-keys`, partition dates,
+  UUID, `sdk_full=37.2`, `ro.board.api_level=202604`, `ro.vendor.build.svn=18`,
+  `ro.odm.build.media_performance_class=37`, `ro.build.ab_update=false`. Product/vendor/ODM/
+  system_ext fingerprints are `google/grizzly/grizzly:...`; the shared system partition keeps
+  the stock `google/generic_system_google/generic:...` fingerprint.
+- `assemble` removes `phh-device-props.sh` from `vndk.rc` so `ro.product.system.*` stays
+  generic, and patches `phh-on-boot.sh` to stop overwriting `ro.build.user`/`ro.build.host`
+  and re-asserting a fake locked/verified boot. The container reports the real unlocked state
+  (`orange`, `unlocked`, `flash.locked=0`, `veritymode=disabled`); `ro.appcompat_override.*`
+  and `ro.boot.realme.lockstate` are deleted. There is no verified boot, SELinux or TEE, and
+  Play Integrity device verdicts are not possible.
 - GApps audit: Play Store (`UnauthenticatedMainActivity`) loads in ~0.4-1.0s and the sign-in
   button opens GMS `MinuteMaidActivity`; Chrome and Google app launch successfully; crash
   buffer 0. GMS and Play Store versions: GMS 26.49.34, Play Store 55.1.11-34. Sign-in was
@@ -233,16 +239,17 @@ animations 0, lock screen disabled, trust_warnings=4, crash buffer 0.
 - `assemble` expands the 27 signed CAPEX archives to their original inner APEX
   files before boot; Android CAPEX decompression needs SELinux labels absent on
   Ubuntu's kernel. No signing key or APEX payload is changed.
-- Overlay from the pinned `redroid/redroid:16.0.0_64only-latest` supplies the
-  container-compatible Android 16 bootstrap (init, servicemanager, vendor
-  HAL bootstrap) and Holtdroid ashmem/graphics rc files.
+- Overlay from the pinned `redroid/redroid@sha256:7b1e389b...` and Holtdroid compat image
+  supplies the container-compatible Android 16 bootstrap (init, servicemanager, vendor HAL
+  bootstrap) and ashmem/graphics rc files.
 - `/system/system_ext/etc/build.prop` sets `ro.adb.secure=1` and
   `service.adb.tcp.port=5555`; `/adb_keys.pub` is copied into the persistent
   data volume by the entrypoint. `run` publishes the port on 127.0.0.1 only
   (`5556` vanilla, `5557` gapps).
 - Pixel 11 Pro model/device/name/brand/fingerprint properties are applied in
-  system, vendor and ODM property files; unsupported fingerprint/face feature
-  declarations are removed. The public OTA fingerprint is profile data only.
+  system, vendor and ODM property files; unavailable-feature declarations cover
+  fingerprint, face, camera, accelerometer and compass. The public OTA fingerprint is
+  profile data only.
 
 ## Verification status
 
@@ -251,7 +258,7 @@ Verified on the LuxCyberVerse ARM64 VPS:
 - Native ARM64 Docker boot with the self-contained entrypoint:
   `sys.boot_completed=1`; SurfaceFlinger, Zygote, SystemUI and Launcher3 running.
 - `ro.product.model=Pixel 11 Pro`; build fingerprint
-  `google/grizzly/grizzly:17/CD1A.260714.001.A9/15938155:user/release-keys`.
+  `google/grizzly/grizzly:17/CP4A.261205.008.B2/16937301:user/release-keys`.
 - `/system` still reports Infinity-X 4.3, Android SDK 37.
 - Native crash buffer no longer contains the `Kernel configs` abort after
   both libraries were patched.

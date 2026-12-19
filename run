@@ -15,15 +15,24 @@ if ! "${DOCKER[@]}" image inspect "$image" >/dev/null 2>&1; then
  exit 1
 fi
 args=(run -d --name "$name" --restart unless-stopped
+ --log-driver json-file --log-opt max-size=10m --log-opt max-file=3
  --privileged --cpus "${CPUS:-2}" --memory "${MEMORY:-$memory}" --pids-limit 4096
  -p "127.0.0.1:$port:5555" -v "infinity-x-17-$flavor-data:/data")
 key=${ADB_PUBLIC_KEY:-$HOME/.android/adbkey.pub}
+if [[ $key != /* ]]; then key=$PWD/$key; fi
 if [[ -f "$key" ]]; then
  args+=(-v "$key:/adb_keys.pub:ro")
 else
  echo "No ADB public key at $key; ADB will require authorization." >&2
 fi
-# Any remaining arguments are appended to docker run (e.g. -e or --name).
+for arg in "$@"; do
+ case "$arg" in
+  --name|--name=*|-p|--publish|--publish=*)
+   echo "run manages the container name and ADB port; pass -e or --env-file instead" >&2
+   exit 2 ;;
+ esac
+done
+# Any remaining arguments are appended to docker run (e.g. -e).
 "${DOCKER[@]}" rm -f "$name" >/dev/null 2>&1 || true
 "${DOCKER[@]}" "${args[@]}" "$@" "$image"
 "${DOCKER[@]}" inspect --format '{{.Name}} {{.Config.Image}} {{.State.Status}}' "$name"

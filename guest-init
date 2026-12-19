@@ -29,9 +29,13 @@ echo 1 > "$trace/events/signal/signal_generate/enable"
 echo 1 > "$trace/events/oom/mark_victim/enable"
 cat "$trace/trace_pipe" &
 mkdir -p /dev/block
-for m in overlay binder_linux xfrm_algo af_key erofs dm_bufio dm_verity virtio_rng; do insmod /$m.ko; done
+for m in overlay binder_linux xfrm_algo af_key erofs dm_bufio dm_verity dm_mod loop virtio_rng; do
+ [ -f "/$m.ko" ] || continue
+ insmod "/$m.ko"
+done
 # Driver user errors, failed transactions and dead transactions.
-echo 7 > /sys/module/binder_linux/parameters/debug_mask
+[ -w /sys/module/binder_linux/parameters/debug_mask ] && \
+ echo 7 > /sys/module/binder_linux/parameters/debug_mask || true
 while read -r module; do
  case "$module" in
   dummy.ko) insmod "/net/$module" numdummies=1 ;;
@@ -55,8 +59,8 @@ if [ -f /adb_keys ]; then
 fi
 mount -t tmpfs tmpfs /root/dev
 mkdir /root/dev/block
-cp -a /dev/mapper/control /root/dev/device-mapper
-cp -a /dev/hwrng /root/dev/hw_random
+[ -e /dev/mapper/control ] && cp -a /dev/mapper/control /root/dev/device-mapper || true
+[ -e /dev/hwrng ] && cp -a /dev/hwrng /root/dev/hw_random || true
 for node in /dev/loop*; do
  [ -e "$node" ] || continue
  cp -a "$node" /root/dev/
@@ -72,7 +76,9 @@ mount -t ext4 -o noatime,nodev,nosuid /dev/vdb /root/data
 if [ -f /adb_keys ]; then
  mkdir -p /root/data/misc/adb
  cp /adb_keys /root/data/misc/adb/adb_keys
- chmod 600 /root/data/misc/adb/adb_keys
+ chown 1000:2000 /root/data/misc/adb /root/data/misc/adb/adb_keys
+ chmod 2750 /root/data/misc/adb
+ chmod 640 /root/data/misc/adb/adb_keys
 fi
 if [ -f /root/data/.infinity-probe ]; then
  echo INFINITY_DATA_RESTORED
@@ -95,7 +101,10 @@ exec "$@"
 EOF
 # TCG is much slower than native ARM64. Keep Android's watchdog active;
 # the device image itself must retain native timeout defaults.
-unshare -mpf --mount-proc=/root/proc sh /root/dev/enter /init qemu=1 androidboot.hardware=redroid androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest ro.hw_timeout_multiplier=20 ro.product.brand=google ro.product.manufacturer=Google ro.product.device=grizzly ro.product.name=grizzly ro.build.fingerprint=google/grizzly/grizzly:17/CD1A.260714.001.A9/15938155:user/release-keys &
+unshare -mpf --mount-proc=/root/proc sh /root/dev/enter /init qemu=1 \
+ androidboot.hardware=redroid androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
+ androidboot.redroid_width=1080 androidboot.redroid_height=2410 androidboot.redroid_dpi=420 androidboot.redroid_fps=30 \
+ ro.hw_timeout_multiplier=20 &
 pid=$!
 set +x
 while kill -0 "$pid" 2>/dev/null; do

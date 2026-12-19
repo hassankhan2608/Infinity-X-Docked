@@ -1,20 +1,23 @@
 # Infinity-X-Docked
 
-Infinity-X 4.3 (Android 17, ARM64) as a Redroid-style container image for ARM64 Linux hosts.
-Built from the official [Infinity-X 4.3 GSI](https://github.com/Doze-off/ProjectInfinity-X_gsi/releases/tag/2026-12-05) with Redroid/Holtdroid container userspace and compatibility fixes.
+Infinity-X 4.3 (Android 17 QPR0, ARM64) as a Docker container image in the Redroid style
+for ARM64 Linux hosts. Built from the official
+[Infinity-X 4.3 GSI](https://github.com/Doze-off/ProjectInfinity-X_gsi/releases/tag/2026-12-05)
+with the Redroid/Holtdroid container userspace and compatibility fixes.
 
 Two images:
 
 | Image | Contents | ADB test port |
 |---|---|---|
-| `infinity-x-docked:17-vanilla` | Infinity-X without Google apps | `127.0.0.1:5556` |
-| `infinity-x-docked:17-gapps` | Infinity-X with GApps | `127.0.0.1:5557` |
+| `ghcr.io/hassankhan2608/infinity-x-docked:17-vanilla` | Infinity-X without Google apps | `127.0.0.1:5556` |
+| `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps` | Infinity-X with GApps | `127.0.0.1:5557` |
 
 The test profile reports a Pixel 11 Pro model, product/vendor fingerprint
 `google/grizzly/grizzly:17/CP4A.261205.008.B2/16937301:user/release-keys` and the Android 17
 generic system fingerprint
 `google/generic_system_google/generic:17/CP4A.261205.008.B2/16937301:user/release-keys`.
-It is **software profile data**, not a Pixel device, vendor partition, or hardware-backed attestation.
+It is **software profile data**, not a Pixel device, vendor partition, or hardware-backed
+attestation. The bootloader state is reported honestly as unlocked/unverified (`orange`).
 
 ## Host requirements
 
@@ -24,17 +27,17 @@ It is **software profile data**, not a Pixel device, vendor partition, or hardwa
   ```bash
   sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
   ```
-- About 4 GiB RAM for vanilla or 8 GiB for GApps and 2 CPUs. Override with `CPUS=`, `MEMORY=`; the process limit is 4096 because GApps needs more than 2000 processes/threads.
+- About 4 GiB RAM for vanilla or 8 GiB for GApps and 2 CPUs. Override with `CPUS=`, `MEMORY=`;
+  the process limit is 4096 because GApps needs more than 2000 processes/threads.
 - ADB public key (`~/.android/adbkey.pub`); the helper mounts it read-only and the container
   copies it into `/data/misc/adb/adb_keys`. Without a key, ADB still listens on the published
   loopback port but requires device-side authorization.
-- Docker registry credentials are not included; images are built locally and can be pushed to
-  a registry you control. **Do not publish ADB on a public interface.**
+- **Do not publish ADB on a public interface.**
 
 The kernel must expose `/dev/binderfs` support. Other kernel modules used by Android networking
 (`xt_*`, `iptable_*`, `dm_verity`, `erofs`) should be available; the tested VPS has them.
 The container entrypoint creates its own binderfs, loop-device nodes and `device-mapper` node, so
-it does not need the host Redroid's devices or mounts.
+it does not need host Redroid devices or mounts.
 
 ## Run
 
@@ -49,7 +52,7 @@ ADB_PUBLIC_KEY=$PWD/adbkey.pub ./run vanilla
 ADB only on `127.0.0.1:5556` / `127.0.0.1:5557`, and uses the persistent volume
 `infinity-x-17-<flavor>-data`.
 
-From a workstation, tunnel the loopback port over SSH:
+From a workstation, tunnel the loopback port over SSH (or use Tailscale if configured):
 
 ```bash
 ssh -N -L 5556:127.0.0.1:5556 ubuntu@100.111.110.89
@@ -59,191 +62,243 @@ adb -s 127.0.0.1:5556 shell getprop sys.boot_completed   # 1
 
 The same works for GApps on `5557`.
 
+Container environment variables (`INFINITY_*`; legacy `REDROID_*` names still work):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `INFINITY_GPU_MODE` | `guest` | `guest` = ANGLE/SwiftShader; `host`/`auto` only with a virgl-capable GPU |
+| `INFINITY_GPU_NODE` | unset | DRM render node for host mode |
+| `INFINITY_WIDTH` / `INFINITY_HEIGHT` | `1080` / `2410` | Pixel 11 Pro default render mode |
+| `INFINITY_DPI` | `420` | Display density |
+| `INFINITY_FPS` | `30` | Refresh rate; 30 avoids SwiftShader frame drops on CPU |
+
+The vendor hooks still read `androidboot.redroid_*` boot arguments and
+`ro.boot.redroid_gpu_mode`; those internal names are not renamed.
+
 To run without the helper:
 
 ```bash
-docker run -d --name infinity-x-17-vanilla --restart unless-stopped \
-  --privileged --cpus 2 --memory 4g --pids-limit 4096 \
-  -p 127.0.0.1:5556:5555 \
-  -v infinity-x-17-vanilla-data:/data \
+docker run -d --name infinity-x-17-gapps --restart unless-stopped \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
+  --privileged --cpus 2 --memory 8g --pids-limit 4096 \
+  -p 127.0.0.1:5557:5555 -v infinity-x-17-gapps-data:/data \
+  -v /dev/null:/dev/kmsg \
   -v "$HOME/.android/adbkey.pub:/adb_keys.pub:ro" \
-  infinity-x-docked:17-vanilla
+  ghcr.io/hassankhan2608/infinity-x-docked:17-gapps
 ```
 
 ## GitHub Actions and GHCR
 
-`.github/workflows/build-images.yml` builds both ARM64 images on GitHub's
-`ubuntu-24.04-arm` runner (on pushes to `main` and manual dispatch) and pushes:
-
-- `ghcr.io/hassankhan2608/infinity-x-docked:17-vanilla`
-- `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps`
-
-Each build also pushes a short-commit tag, e.g.
-`ghcr.io/hassankhan2608/infinity-x-docked:17-vanilla-<sha>`. The workflow uses
-`GITHUB_TOKEN` (no extra PAT) with `packages: write`, frees the runner disk before
-building, removes intermediate GSI/base artifacts between phases, and builds the
-two variants as a parallel matrix.
-
-```bash
-docker pull ghcr.io/hassankhan2608/infinity-x-docked:17-vanilla
-docker pull ghcr.io/hassankhan2608/infinity-x-docked:17-gapps
-```
-
+`.github/workflows/build-images.yml` builds both ARM64 images on GitHub's `ubuntu-24.04-arm`
+runner (pushes to `main` and manual dispatch) and pushes `:17-vanilla`/`:17-gapps` plus
+short-commit tags `:17-<flavor>-<sha>` using `GITHUB_TOKEN`. The workflow frees runner disk
+space, installs `busybox-static patchelf zstd e2fsprogs cpio unzip openjdk-17-jre-headless curl
+xz-utils`, and runs the two variants as a parallel matrix. `INFINITY_QEMU_TOOLS=0` skips the
+QEMU tools download; the image is exported on the host with loop/overlayfs, not QEMU.
 The repository must remain public for free standard ARM64 GitHub-hosted runners.
 
 ## Dokploy
 
 The live VPS (`luxcyberverse`) deploys the GApps-only stack in the Dokploy Compose app
 `Android` (`hobby-android-ckrxkx`) at
-`/etc/dokploy/compose/hobby-android-ckrxkx/code/docker-compose.yml`:
+`/etc/dokploy/compose/hobby-android-ckrxkx/code/docker-compose.yml` (copy in
+`deploy/docker-compose.yml`):
 
-- `infinity-gapps` — A17 GApps (`infinity-x-17-gapps`) from
-  `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps` (`pull_policy: always`)
-- `ws-scrcpy` — viewer for the GApps device (`ADB_CONNECT=infinity-gapps:5555`)
-- `caddy` — basic-auth proxy to `https://android.luxcyberverse.dpdns.org`
+- `infinity-gapps` (`infinity-x-17-gapps`) — `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps`,
+  `pull_policy: always`, 2 CPUs / 8 GiB / 4096 pids, loopback ADB `127.0.0.1:5557:5555`,
+  healthcheck `sys.boot_completed=1`
+- `ws-scrcpy` — viewer for the GApps device (`ADB_CONNECT=infinity-gapps:5555`), digest-pinned
+  `ws-scrcpy-plus:0.9.0`, 0.5 CPU / 256 MiB, no-new-privileges, cap-drop ALL
+- `caddy` (`infinity-caddy`) — basic-auth proxy for `https://android.luxcyberverse.dpdns.org`,
+  digest-pinned `caddy:2-alpine`, 0.25 CPU / 128 MiB, HSTS/nosniff/frame headers, request body
+  limit, server header hidden, admin API off
 
-The A16 Redroid and A17 vanilla services/volumes were removed from this stack and their old
-Compose file is kept only as a `.bak-*` backup. The GApps service runs the Pixel 11 Pro stock
-default render mode: `1080x2410`, `420 dpi`, **30 Hz** (`REDROID_WIDTH=1080`,
-`REDROID_HEIGHT=2410`, `REDROID_DPI=420`, `REDROID_FPS=30`) with `gpu_mode=guest` →
-ANGLE/SwiftShader Vulkan and Holtdroid's Codec2 `poolmask=327680`. Its ADB is published only
-on loopback `127.0.0.1:5557:5555`; `ws-scrcpy` connects over `androidnet` using the key pair
-under the Compose directory `adb/`. Keep the Dokploy Compose file and the Compose DB record
-in sync when editing this YAML.
+Networks are split: `adbnet` carries Android ↔ viewer only; `webnet` carries viewer ↔ Caddy;
+Caddy joins `dokploy-network` for Traefik. Caddy therefore cannot reach Android ADB.
+
+The GApps service uses the Pixel 11 Pro stock default render mode: `1080x2410`, `420 dpi`,
+**30 Hz**, `gpu_mode=guest` → ANGLE/SwiftShader Vulkan, and Holtdroid's Codec2 `poolmask=327680`.
+Keep the Dokploy Compose file and the Compose DB record in sync when editing this YAML.
+See [docs/production-checklist.md](docs/production-checklist.md) for backup/restore, update,
+rollback and monitoring runbooks.
 
 ## Build from source
 
-Requirements: ARM64 build host, `curl`, `xz`, `debugfs`, `e2fsprogs`, `python3`, `patchelf`,
-`zstd`, Docker, `java` (OpenJDK 17 runtime is enough), and the host `binder_linux` module.
+Requirements: ARM64 build host, `curl`, `xz`, `unzip`, `debugfs`, `e2fsprogs`, `python3`,
+`patchelf`, `zstd`, `busybox-static`, `Docker`, `java` (OpenJDK 17 runtime), and the host
+`binder_linux` module. `qemu-system-arm` is needed only for the optional `probe` helper
+(`INFINITY_QEMU_TOOLS=0` skips downloading it).
 
 ```bash
 ./prepare vanilla          # downloads/checksum official GSI + build tools
 ./assemble vanilla         # expands signed APEX payloads, applies container fixes
-./package vanilla          # exports rootfs and imports Docker image
+./package vanilla          # loop/overlayfs export, strips unused files, docker import
 ./prepare gapps && ./assemble gapps && ./package gapps
 ```
 
 Vanilla and GApps have separate artifacts workspaces and separate `/data` volumes. The official
-release checksums are pinned in `variant`.
+release checksums are pinned in `variant`. `assemble` reuses `expanded.img` only while its
+recorded GSI digest matches.
 
 ### What the image does
 
-- Starts from the official Infinity-X 4.3 GSI, extracts the signed inner APEX payloads so
-  APEX activation does not require Android SELinux labels on the host kernel, and re-signs nothing.
-- Uses Redroid's Android 16 Binder/servicemanager bootstrap libraries where Android 17 expects
-  a container-compatible Binder environment, and keeps Android 17 Keystore with a private
-  Redroid Binder transport.
- - Includes Holtdroid's `libholtdroid_ashmem.so` shim and graphics service definitions for mainline
-   kernels without ashmem.
- - Installs Holtdroid's `redroid-c2.sh` as `/vendor/bin/redroid.c2.sh`. With guest rendering and
-   `/dev/dma_heap/system`, it sets `debug.stagefright.c2-poolmask=327680` so the software H.264
-   encoder used by scrcpy works without Redroid's BLOB pool (the stock A17 script omits this).
+- Starts from the official Infinity-X 4.3 GSI, extracts the signed inner APEX payloads so APEX
+  activation does not require Android SELinux labels on the host kernel, and re-signs nothing.
+- Uses Redroid's Android 16 Binder/servicemanager bootstrap libraries where Android 17 expects a
+  container-compatible Binder environment, and keeps Android 17 Keystore with a private Redroid
+  Binder transport (`/system/lib64/infinity-init` and `/system/lib64/infinity-keystore` rpath
+  closure).
+- Includes Holtdroid's `libholtdroid_ashmem.so` shim and graphics service definitions for mainline
+  kernels without ashmem.
+- Installs `infinity-c2.sh` as `/vendor/bin/infinity-c2.sh` (patched into `redroid.c2.rc`). With
+  guest rendering and `/dev/dma_heap/system` it sets `debug.stagefright.c2-poolmask=327680` so
+  the software H.264 encoder used by scrcpy works without Redroid's BLOB pool.
 - Adds the Redroid optional-kernel-config fix (`libvintf.so` and `libandroid_runtime.so`) so
   `MemInfoReader.getKernelUsedSizeKb()` does not abort when the host has no `/proc/config.gz`.
 - Removes Android init commands that write host-wide kernel/sysrq/power settings and masks
   `/proc/sysrq-trigger` inside the container.
- - Installs `infinity-entrypoint`, which mounts a fresh binderfs, creates `/dev/loop-control`
-   and loop block nodes `0-1023` plus `device-mapper`, links Binder devices, installs
-   `/adb_keys.pub`, then execs `/init`. The loop range matters: loop-device numbers are
-   host-global, and fresh containers fail if apexd picks a number above 127.
- - Installs a small `infinity-net` init service. Android `netd` leaves an unreachable policy rule
-   for unmarked traffic; the service adds a rule for Docker's `eth0` network table so adbd, port
-   forwarding and container traffic work. On a fresh data volume it also enables 3-button
-   navigation, disables window/transition/animator animations, disables window blurs, disables
-   the lock screen, keeps the display awake, and clears the Lineage Trust SELinux warning once
-   (marker `/data/misc/infinity-nav-initialized`), preserving later user changes. It also turns on
-   `secure disable_secure_windows` once per data volume (marker
-   `/data/misc/infinity-secure-windows-v1`), see the `services.jar` patches below.
-   On the GApps image it marks the first boot as provisioned, disables the GMS Setup Wizard, and
-   returns to the launcher so the headless container is ready over ADB. The entrypoint creates
-   `/data/misc/adb/adb_keys` as `system:shell` mode `0640` (adbd runs as `shell`).
- - The GApps image removes the optional Astrea package
-   (`DeviceIntelligenceNetworkPrebuiltAstrea`) because it references
-   `android.system.virtualmachine.VirtualMachineDescriptor`, which this Android 17 GSI does not
-   ship; leaving it installed caused a crash loop and system_server restarts during first boot.
- - On first boot `infinity-net.sh` disables non-essential user-facing apps and Google background
-   extras once per data volume (marker `/data/misc/infinity-apps-lean-v2`):
-   Dialer, Messages, InCall UI, cell-broadcast UI, WAP push, BIP print service and MusicFX on
-   both images; plus Google app (`com.google.android.googlequicksearchbox`), Turbo/Device Health,
-   Settings Intelligence, Android Auto, Restore, Work DPC, Flipendo, location history,
-   config updater, partner setup, AI/emoji wallpapers, Magic Portrait, Markup, NFC tag,
-   Android System Intelligence and Digital Wellbeing on GApps. Core telephony services remain
-   enabled but idle. GMS, Play Store, GSF, Chrome, Gboard, Launcher, Contacts, Clock and
-   Calculator remain available. Re-enable any package with
-   `pm enable --user 0 <package>` (and clear the marker to reapply on next boot if desired).
- - Patches `/system/framework/services.jar` with `patch-services.py` (baksmali/smali, needs `java`):
-   - Infinity-X's Android 17 build compiles out `MONITOR_CPU_USAGE`, leaving `mLastCpuTime` at 0.
-     After host uptime passes ~74.57 h, `AppProfiler$ProcessCpuThread` (`CpuTracker` in
-     `system_server`) spins at 100% of a core. The patch sets `mLastCpuTime` in
-     `updateCpuStatsNow()` so the thread sleeps normally.
-   - `WindowManagerService$SettingsObserver.updateDisableSecureWindows()` returns early unless
-     `ro.debuggable=1`, so `Settings.Secure.disable_secure_windows` is ignored on a user build
-     and `FLAG_SECURE` windows (WhatsApp two-step PIN, Google sign-in, Chrome incognito,
-     lock-screen PIN setup) render black in screenshots and scrcpy, keyboard included. The patch
-     drops that gate and `infinity-net.sh` enables the setting by default; `ro.debuggable` stays
-     `0`. Trade-off: secure content is capturable by anything holding screen capture (ADB, the
-     viewer behind its auth). Restore secure windows with
-     `settings put secure disable_secure_windows 0`; it then persists.
+- Installs `infinity-entrypoint`, which mounts a fresh binderfs (failing clearly if the host
+  `binder_linux` module is missing), creates `/dev/loop-control` and loop block nodes `0-1023` in
+  four parallel workers plus `device-mapper`, links Binder devices, installs `/adb_keys.pub`,
+  binds `/dev/kmsg` to `/dev/null`, adds `ro.hw_timeout_multiplier=2` for slow software-rendered
+  watchdog margins, and execs `/init`. The loop range matters: loop-device numbers are
+  host-global, and fresh containers fail if apexd picks a number above 127.
+- Installs a small `infinity-net` init service. It first installs the `eth0` policy rule 30000
+  (with retry; `netd` leaves unmarked traffic on the unreachable rule, breaking adbd/port
+  forwarding), then applies tuning:
+  - `device_config override activity_manager max_cached_processes 32` (Android sees the host's
+    RAM rather than the cgroup limit; the Android 17 default of 1024 cached processes could grow
+    until the container is OOM-killed)
+  - On a fresh data volume: 3-button navigation, animation scales `0.0`, window blurs disabled,
+    lock screen disabled, display kept awake (`screen_off_timeout` max), Lineage Trust SELinux
+    warning cleared (marker `/data/misc/infinity-nav-initialized` and
+    `/data/misc/infinity-trust-warnings-v1`)
+  - `disable_secure_windows=1` once per data volume (`/data/misc/infinity-secure-windows-v1`)
+  - On GApps: marks first boot provisioned, disables the GMS Setup Wizard and returns to the
+    launcher so the headless container is ready over ADB
+  - Lean app list once per data volume (`/data/misc/infinity-apps-lean-v3`); see below
+  - The entrypoint creates `/data/misc/adb/adb_keys` as `system:shell` mode `0640`
+    (adbd runs as `shell`).
+- The GApps image removes the optional Astrea package
+  (`DeviceIntelligenceNetworkPrebuiltAstrea`) because it references
+  `android.system.virtualmachine.VirtualMachineDescriptor`, which this Android 17 GSI does not
+  ship; leaving it installed caused a crash loop and system_server restarts during first boot.
+- On first boot `infinity-net.sh` disables non-essential user-facing apps and Google background
+  extras once per data volume. Both images: Dialer, Messages, InCall UI, cell-broadcast UI, WAP
+  push, BIP print service, MusicFX, Easter egg, basic/photo screensavers, live wallpaper picker,
+  wallpaper backup, print spooler, Bluetooth MIDI, SIM app dialog, SIM Toolkit, device
+  diagnostics and dynamic system updates. GApps also disables: Google app
+  (`com.google.android.googlequicksearchbox`), Turbo/Device Health, Settings Intelligence,
+  Android Auto, Restore, Work DPC, Flipendo (Extreme Battery Saver), location history, config
+  updater, partner setup, AI/emoji wallpapers, Magic Portrait, NFC tag, Android System
+  Intelligence, Digital Wellbeing, Setup Wizard + its search selector, print recommendation,
+  Aperture Lens launcher, wallpaper effects, TalkBack, Switch Access and the Play auto-install
+  config. **Screenshot markup (`com.google.android.markup`) stays enabled for screenshot
+  editing.** Core telephony services remain enabled but idle. GMS, Play Store, GSF, Chrome,
+  Gboard, Launcher, Contacts, Clock and Calculator remain available. `pm enable --user 0 <pkg>`
+  restores a disabled package only if its APK was not stripped from the image (see below).
+  Disabled Google extras produce benign `RoleControllerServiceImpl` / partner-provider /
+  launcher `WINDOW_OVERLAY` log warnings. `com.google.android.flipendo` is Extreme Battery
+  Saver, not Play Protect; Play Protect stays active through GMS.
+- `package` loop-mounts `expanded.img` read-only with a host overlayfs upper layer, extracts the
+  container overlay from `ram/port.tar`, removes ~1 GiB of unused files and streams `docker
+  import` — no QEMU boot needed. Stripped: unused VNDK APEXes v28–v34 (linker config has no
+  `/apex/com.android.vndk.v*` search path), the APK directories of the disabled apps above,
+  `vim`/`terminfo`, disabled Google offline speech models (`product/usr/srec`), `FaceUnlock`,
+  emoji-style fonts, non-default ringtones/notifications/alarms, and ASAN/UBSAN runtime libs.
+  **Stripped packages cannot be restored with `pm enable`**; remove the path from the `strip`
+  list in `package` and rebuild if you need one.
+- Patches `/system/framework/services.jar` with `patch-services.py` (baksmali/smali, needs `java`):
+  - Infinity-X's Android 17 build compiles out `MONITOR_CPU_USAGE`, leaving `mLastCpuTime` at 0.
+    After host uptime passes ~74.57 h, `AppProfiler$ProcessCpuThread` (`CpuTracker` in
+    `system_server`) spins at 100% of a core. The patch sets `mLastCpuTime` in
+    `updateCpuStatsNow()` so the thread sleeps normally.
+  - `WindowManagerService$SettingsObserver.updateDisableSecureWindows()` returns early unless
+    `ro.debuggable=1`, so `Settings.Secure.disable_secure_windows` is ignored on a user build
+    and `FLAG_SECURE` windows (WhatsApp two-step PIN, Google sign-in, Chrome incognito,
+    lock-screen PIN setup) render black in screenshots and scrcpy, keyboard included. The patch
+    drops that gate and `infinity-net.sh` enables the setting by default; `ro.debuggable` stays
+    `0`. Trade-off: secure content is capturable by anything holding screen capture (ADB, the
+    viewer behind its auth). Restore secure windows with
+    `settings put secure disable_secure_windows 0`; it then persists.
 - Patches every system/product/system_ext/vendor/odm/vendor_dlkm/odm_dlkm `build.prop` with
   `patch-profile.sh` for a consistent Pixel 11 Pro / `grizzly` / Android 17 build profile
-  (`CP4A.261205.008.B2`, incremental `16937301`, release-keys fingerprints).
-- Sets a Pixel 11 Pro model/brand/device/fingerprint test profile, removes unsupported biometric
-  feature declarations, and enables authenticated ADB on TCP 5555 (published only on loopback).
+  (`CP4A.261205.008.B2`, incremental `16937301`, SPL `2026-12-05`, partition dates, UUID,
+  `sdk_full=37.2`, `ro.board.api_level=202604`, `ro.vendor.build.svn=18`,
+  `ro.odm.build.media_performance_class=37`, `ro.build.ab_update=false`).
+- Removes `phh-device-props.sh` from `vndk.rc` so `ro.product.system.*` keeps the stock generic
+  system identity (`generic` / `generic_system_google` / `Generic System`), and patches
+  `phh-on-boot.sh` so it no longer overwrites `ro.build.user`/`ro.build.host` with wrong values.
+  It also stops re-asserting a fake locked/verified boot and reports the real state
+  (`ro.boot.verifiedbootstate=orange`, `vbmeta.device_state=unlocked`, `flash.locked=0`,
+  `veritymode=disabled`); `ro.appcompat_override.*` and `ro.boot.realme.lockstate` are removed.
+- Marks unsupported virtual hardware features unavailable (fingerprint, face, camera, camera.any,
+  accelerometer, compass) and enables authenticated ADB on TCP 5555 (published only on loopback).
 
 ## Verification
 
-The build/run checks are recorded in `docs/root-cause-and-fixes.md` and the latest run output is
-kept under `artifacts/` on the build VPS. At minimum verify:
+`verify-adb` is a full harness. Run it on the host with Docker checks, or from a workstation
+over ADB only:
 
 ```bash
-docker exec infinity-x-17-vanilla /system/bin/getprop sys.boot_completed
-docker exec infinity-x-17-vanilla /system/bin/getprop ro.product.model
-docker exec infinity-x-17-vanilla /system/bin/getprop ro.build.fingerprint
-adb -s 127.0.0.1:5556 shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'
+BOOT_WAIT=300 ./verify-adb gapps --strict-host      # on the VPS
+ANDROID_SERIAL=100.111.110.89:5557 ./verify-adb gapps --adb-only   # workstation over tailnet
+./verify-adb vanilla --adb-only                     # via tunnel 127.0.0.1:5556
 ```
 
-`verify-adb` performs those checks, confirms the foreground launcher, checks the expected
-GApps package set on the GApps image, and captures a screenshot.
+It checks ADB authorization and boot; Pixel 11 Pro profile props (`android-build`,
+`331444dd6efc`, generic system identity, partition fingerprints, `api_level`, `ab_update`,
+honest unlocked boot state); SDK 37; `ro.debuggable=0`; C2 poolmask and 30 Hz; SurfaceFlinger
+and zygote; display size/density/active mode; 3-button nav; animation scales, blurs, lock
+screen, trust warnings; `disable_secure_windows=1` **and** `mDisableSecureWindows=true`; lean
+packages absent or disabled and Markup enabled; GMS/Play Store/GSF/keyboard/WebView/Chrome/
+Contacts present; provisioning settings, `max_cached_processes=32` and `/data/misc` markers;
+policy rule 30000 and IPv4/DNS ping; `CpuTracker` CPU; Play Store cold launch to foreground;
+crash buffer zero; launcher foreground and PNG screenshot; ws-scrcpy visibility; Caddy `401`
+and authenticated `200`. It exits non-zero on any failure.
+
+`docs/root-cause-and-fixes.md` records the debugging history; `docs/verification.txt` the run
+log; `docs/production-checklist.md` the backup/restore, update, rollback and monitoring steps.
 
 ## Limits and security
 
-- Requires `--privileged`: a container shares the host kernel. Run untrusted images on a disposable
-  host; never expose ADB to the internet.
-- The image is an ARM64 Android GSI adapted to Redroid; it is **not** a hardware-certified Pixel
-  production firmware and will not pass hardware-backed Play Integrity/attestation as a real phone.
- - The Pixel model/fingerprint is a compatibility test profile for app/display behavior.
- - UI smoothness is limited by software guest rendering and shared VPS CPU load; the patched
-   Infinity-X framework removes the permanent CpuTracker busy-loop on hosts up >74.57 h.
- - SELinux is disabled inside the container (`getenforce` = Disabled) because the host kernel LSM
-   list does not include SELinux and mounting `selinuxfs` fails with `ENODEV`. The Lineage Trust
-   "SELinux is not enforcing" warning is cleared in LineageSettings (`trust_warnings=4`) and
-   cancelled at boot, but this is not SELinux enforcement.
- - The A17 image uses a software-rendered 1080x2410 @ 420 dpi, 30 Hz display (Pixel 11 Pro default
-   render mode), 3-button navigation, zero animation scales and disabled window blurs. Because the
-   display pipeline is the same ANGLE/SwiftShader path as Holtdroid, smoothness equals Holtdroid's
-   software rendering; 30 Hz avoids the dropped frames seen at 60 Hz under SwiftShader.
-- No proprietary Pixel cameras, modem, fingerprint hardware, or Widevine L1 keys are included.
- - `netd` still logs missing optional iptables extensions on kernels without `xt_quota2`; boot and
-   application startup were verified despite those warnings. Load the guest netfilter modules supported
-   by your kernel if you rely on tethering/VPN features. Phone/Messages UI and optional Google
-   extras are disabled by default for headless RAM/CPU savings; core telephony and GMS services
-   are not removed.
- - GApps licensing and Google Play services behavior are governed by Google's terms; this project
-   only packages the official GSI's GApps variant. The optional Astrea package is omitted as noted
-   above; Google Play services and Play Store are retained.
- - Some GApps APEXes ship as CAPEX archives with an `.apex` suffix; `assemble` detects them by
-   content and expands their signed `original_apex` payload before mounting.
- - The GApps image disables Setup Wizard and provisions the first boot automatically for
-   container/ADB use. Re-enable the wizard manually with `pm enable --user 0
-   com.google.android.setupwizard` and `pm enable --user 0 com.google.android.pixel.setupwizard`
-   if you want the interactive flow.
+- Requires `--privileged`: a container shares the host kernel. Run untrusted images on a
+  disposable host; never expose ADB to the internet.
+- The image is an ARM64 Android GSI adapted to the Redroid container layer. It is **not Play
+  Protect certified** and will never receive Play Integrity `deviceIntegrity` verdicts
+  (`MEETS_BASIC_INTEGRITY`, `MEETS_DEVICE_INTEGRITY`, `MEETS_STRONG_INTEGRITY`): there is no
+  hardware-backed key attestation, TEE/StrongBox or certified manufacturer image. GMS/Play Store
+  sign-in, Play Protect scanning and app installation work as normal apps; "uncertified device"
+  prompts can be resolved with Google's own uncertified-device registration
+  (`google.com/android/uncertified`), which does not make the device certified. The Pixel
+  model/fingerprint is a compatibility test profile only.
+- No camera, sensors, modem/telephony hardware, fingerprint hardware, Bluetooth/Wi-Fi HAL or
+  Widevine L1/L3 DRM keys are included; the only DRM piece is a legacy HIDL ClearKey plugin with
+  no active DRM HAL. There is no TTS engine. Apps needing those features fail normally.
+- UI smoothness is limited by software guest rendering (ANGLE/SwiftShader) and shared VPS CPU
+  load; the patched Infinity-X framework removes the permanent CpuTracker busy-loop on hosts up
+  more than 74.57 h. The display is 1080x2410 @ 420 dpi, 30 Hz, 3-button navigation, animations
+  off and blurs disabled. A GPU/virgl host would allow `INFINITY_GPU_MODE=auto` and higher FPS.
+- SELinux is disabled inside the container (`getenforce` = Disabled) because the host kernel LSM
+  list does not include SELinux and mounting `selinuxfs` fails with `ENODEV`. The Lineage Trust
+  "SELinux is not enforcing" warning is cleared in LineageSettings (`trust_warnings=4`) and
+  cancelled once per data volume, but this is not SELinux enforcement.
+- The GApps image disables Setup Wizard and provisions the first boot automatically for
+  container/ADB use. GApps licensing and Google Play services behavior are governed by Google's
+  terms; this project only packages the official GSI's GApps variant.
+- `netd` may log missing optional iptables extensions on kernels without `xt_quota2`; boot and
+  application startup were verified despite those warnings.
+- Some GApps APEXes ship as CAPEX archives with an `.apex` suffix; `assemble` detects them by
+  content and expands their signed `original_apex` payload before mounting.
 
 ## Files
 
 - `prepare`, `assemble`, `package`, `variant`, `patch-runtime.py`, `patch-services.py`,
-  `patch-profile.sh`, `redroid-c2.sh`, `docker-init.sh`, `infinity-net.sh`, `run`, `verify-adb`:
-  build and run scripts.
-- `guest-init`, `export-init`, `probe`: isolated QEMU test/export helpers used during development.
+  `patch-profile.sh`, `infinity-c2.sh`, `docker-init.sh`, `infinity-net.sh`, `run`,
+  `verify-adb`: build and run scripts.
+- `guest-init`, `export-init`, `probe`: isolated QEMU probe/legacy export helpers for development.
+- `deploy/docker-compose.yml`: Dokploy stack reference (GApps + ws-scrcpy + Caddy).
+- `docs/root-cause-and-fixes.md`, `docs/verification.txt`, `docs/production-checklist.md`.
 - `artifacts/`: ignored build outputs and logs; not committed.
 
 ## Credits

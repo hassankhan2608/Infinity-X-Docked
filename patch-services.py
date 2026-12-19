@@ -95,7 +95,7 @@ def patch_dex(dex_bytes, patches, work):
     java("org.jf.baksmali.Main", "d", "--api", "37", "-j", "2", "-o", str(smali_dir), str(source))
     for _, smali_path, patch in patches:
         path = smali_dir / smali_path
-        path.write_text(patch(path.read_text()))
+        path.write_text(patch(path.read_text(encoding="utf-8")), encoding="utf-8")
     patched = work / "out.dex"
     java("org.jf.smali.Main", "a", "--api", "37", "-j", "2", "-o", str(patched), str(smali_dir))
     return patched.read_bytes()
@@ -118,6 +118,7 @@ def main():
                 zin.read(dex), [patch for patch in PATCHES if patch[0] == dex], work
             )
         with zipfile.ZipFile(dst, "w") as zout:
+            zout.comment = zin.comment
             for info in zin.infolist():
                 zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
                 zi.compress_type = info.compress_type

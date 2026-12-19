@@ -3,11 +3,15 @@ set -euo pipefail
 source "$(dirname "$0")/variant"
 cd "$out/vm"
 exec 9>data.lock
-flock -n 9
+flock -n 9 || { echo "another probe holds data.lock" >&2; exit 1; }
 install -m755 "$project/guest-init" ram/init
+rm -f ram/adb_keys
 network=(-nic none)
 if [[ -n ${ADB_PUBLIC_KEY:-} ]]; then
- [[ $ADB_PUBLIC_KEY == /*.pub && -s $ADB_PUBLIC_KEY ]]
+ if [[ $ADB_PUBLIC_KEY != /*.pub || ! -s $ADB_PUBLIC_KEY ]]; then
+  echo "ADB_PUBLIC_KEY must be a non-empty absolute *.pub path" >&2
+  exit 2
+ fi
  port=5556
  if [[ $flavor == gapps ]]; then port=5557; fi
  network=(-netdev "user,id=debug,restrict=on,hostfwd=tcp:127.0.0.1:$port-:5555" -device virtio-net-device,netdev=debug)
@@ -21,6 +25,7 @@ if [[ ! -e data.img ]]; then
  mkfs.ext4 -q -O verity,project,quota -L infinity-data data.img.new
  mv data.img.new data.img
 fi
+set +e
 timeout 5400 nice -n 15 tools/usr/bin/qemu-system-aarch64 \
  -machine virt,accel=tcg -cpu max -smp 2 -m 4096 -nodefaults -display none \
  -serial stdio -monitor none "${network[@]}" -device virtio-rng-device -no-reboot \
@@ -28,6 +33,11 @@ timeout 5400 nice -n 15 tools/usr/bin/qemu-system-aarch64 \
  -drive file=expanded.img,format=raw,if=virtio,readonly=on \
  -drive file=data.img,format=raw,if=virtio 2>&1 |
  tee boot.log | grep --line-buffered -E '^I/(Zygote|SystemServer)|^F/AndroidRuntime|^ANDROID_BOOT_COMPLETE|^INFINITY_DATA_RESTORED|^WEBVIEW_PRELOAD|^W/Watchdog|signal_generate:.*comm=system_server|mark_victim:'
+qemu_rc=$?
+set -e
 grep -Ei 'failed|fatal|error|cannot|not found|denied|init:|linker|unshare:' boot.log | tail -25 || true
 tail -5 boot.log
-grep -q '^ANDROID_BOOT_COMPLETE' boot.log
+if ! grep -q '^ANDROID_BOOT_COMPLETE' boot.log; then
+ echo "probe: Android did not boot (qemu pipeline rc=$qemu_rc)" >&2
+ exit 1
+fi
