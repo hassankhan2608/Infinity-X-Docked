@@ -129,7 +129,7 @@ Cause: Infinity-X's Android 17 `services.jar` compiles out `MONITOR_CPU_USAGE`
 uptime exceeds 74.57 h, the delay is negative and the thread never sleeps. This is the upstream
 Infinity-X issue `ProjectInfinity-X/issue_tracker#93` (unresolved in the 4.3 GSI).
 
-Fix: `patch-appprofiler.sh` disassembles `classes.dex` in `/system/framework/services.jar` with
+Fix: `patch-services.py` disassembles `classes.dex` in `/system/framework/services.jar` with
 baksmali, inserts `mLastCpuTime.set(SystemClock.uptimeMillis())` into
 `AppProfiler.updateCpuStatsNow()`, reassembles with smali, and replaces the stored `classes.dex`.
 `assemble` runs this patch for both variants and overlays the patched `services.jar`. Live image
@@ -140,6 +140,36 @@ Verified after recreate:
   (was 100-217%).
 - Boot completed in 48s; crash buffer 0; 3-button navigation and network rule retained.
 - ADB/launcher checks pass; ws-scrcpy lists both A17 devices plus A16.
+
+### `FLAG_SECURE` windows render black in screenshots and scrcpy
+
+Symptom: after number verification, WhatsApp opened on its two-step verification PIN screen and
+the viewer showed a black body with only the status and navigation bars. `adb screencap` of that
+screen was a ~23 KB blank image (the launcher is ~6 MB). The window dump showed
+`fl=... SECURE ...` for `com.whatsapp/.registration.app.VerifyTwoFactorAuth`. Android blanks
+secure windows (and the on-screen keyboard while one has focus) in any screen capture, so this is
+the app's own privacy flag, not a rendering or GPU fault.
+
+AOSP has a switch for this, `Settings.Secure.disable_secure_windows`, but
+`WindowManagerService$SettingsObserver.updateDisableSecureWindows()` begins with:
+
+```java
+if (!SystemProperties.getBoolean(SYSTEM_DEBUGGABLE, false)) { return; }   // ro.debuggable
+```
+
+The image is a `user` build (`ro.debuggable=0`, a standard "real device" signal, and `1` would
+also allow `adb root` in a privileged container), so setting it did nothing: on the live
+container `disable_secure_windows` read `1` while `dumpsys window` still showed
+`mDisableSecureWindows=false`.
+
+Fix: `patch-services.py` also patches `classes3.dex`: it removes the
+`ro.debuggable` check (`const-string`, `getBoolean`, `move-result`, `if-nez`, `goto`) from
+`updateDisableSecureWindows()` and keeps the `const/4 v1, 0x0` that the method reuses as the
+`getIntForUser` default and result. The observer is already registered unconditionally and the
+method already runs at startup and on change. `infinity-net.sh` then sets
+`secure disable_secure_windows 1` once per data volume (marker
+`/data/misc/infinity-secure-windows-v1`). Revert with
+`settings put secure disable_secure_windows 0`.
 
 ### 15 Hz display mode (main remaining lag cause)
 

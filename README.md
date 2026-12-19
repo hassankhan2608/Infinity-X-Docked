@@ -151,7 +151,9 @@ release checksums are pinned in `variant`.
    forwarding and container traffic work. On a fresh data volume it also enables 3-button
    navigation, disables window/transition/animator animations, disables window blurs, disables
    the lock screen, keeps the display awake, and clears the Lineage Trust SELinux warning once
-   (marker `/data/misc/infinity-nav-initialized`), preserving later user changes.
+   (marker `/data/misc/infinity-nav-initialized`), preserving later user changes. It also turns on
+   `secure disable_secure_windows` once per data volume (marker
+   `/data/misc/infinity-secure-windows-v1`), see the `services.jar` patches below.
    On the GApps image it marks the first boot as provisioned, disables the GMS Setup Wizard, and
    returns to the launcher so the headless container is ready over ADB. The entrypoint creates
    `/data/misc/adb/adb_keys` as `system:shell` mode `0640` (adbd runs as `shell`).
@@ -169,10 +171,19 @@ release checksums are pinned in `variant`.
    enabled but idle. GMS, Play Store, GSF, Chrome, Gboard, Launcher, Contacts, Clock and
    Calculator remain available. Re-enable any package with
    `pm enable --user 0 <package>` (and clear the marker to reapply on next boot if desired).
- - Patches `/system/framework/services.jar` with `patch-appprofiler.sh`: Infinity-X's Android 17
-   build compiles out `MONITOR_CPU_USAGE`, leaving `mLastCpuTime` at 0. After host uptime passes
-   ~74.57 h, `AppProfiler$ProcessCpuThread` (`CpuTracker` in `system_server`) spins at 100% of a
-   core. The patch sets `mLastCpuTime` in `updateCpuStatsNow()` so the thread sleeps normally.
+ - Patches `/system/framework/services.jar` with `patch-services.py` (baksmali/smali, needs `java`):
+   - Infinity-X's Android 17 build compiles out `MONITOR_CPU_USAGE`, leaving `mLastCpuTime` at 0.
+     After host uptime passes ~74.57 h, `AppProfiler$ProcessCpuThread` (`CpuTracker` in
+     `system_server`) spins at 100% of a core. The patch sets `mLastCpuTime` in
+     `updateCpuStatsNow()` so the thread sleeps normally.
+   - `WindowManagerService$SettingsObserver.updateDisableSecureWindows()` returns early unless
+     `ro.debuggable=1`, so `Settings.Secure.disable_secure_windows` is ignored on a user build
+     and `FLAG_SECURE` windows (WhatsApp two-step PIN, Google sign-in, Chrome incognito,
+     lock-screen PIN setup) render black in screenshots and scrcpy, keyboard included. The patch
+     drops that gate and `infinity-net.sh` enables the setting by default; `ro.debuggable` stays
+     `0`. Trade-off: secure content is capturable by anything holding screen capture (ADB, the
+     viewer behind its auth). Restore secure windows with
+     `settings put secure disable_secure_windows 0`; it then persists.
 - Patches every system/product/system_ext/vendor/odm/vendor_dlkm/odm_dlkm `build.prop` with
   `patch-profile.sh` for a consistent Pixel 11 Pro / `grizzly` / Android 17 build profile
   (`CP4A.261205.008.B2`, incremental `16937301`, release-keys fingerprints).
@@ -229,7 +240,7 @@ GApps package set on the GApps image, and captures a screenshot.
 
 ## Files
 
-- `prepare`, `assemble`, `package`, `variant`, `patch-runtime.py`, `patch-appprofiler.sh`,
+- `prepare`, `assemble`, `package`, `variant`, `patch-runtime.py`, `patch-services.py`,
   `patch-profile.sh`, `redroid-c2.sh`, `docker-init.sh`, `infinity-net.sh`, `run`, `verify-adb`:
   build and run scripts.
 - `guest-init`, `export-init`, `probe`: isolated QEMU test/export helpers used during development.

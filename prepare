@@ -60,7 +60,7 @@ compat=ghcr.io/holtdroid/holtdroid-redroid@sha256:cf9eaceed729535cde6ac25a3c3060
   sudo docker cp "$container:/$path" - | tar -xf - -C "compat/${path%/*}"
  done
 )
-# Tools to patch AppProfiler in services.jar (Infinity-X Android 17 CpuTracker bug).
+# Tools to patch services.jar (patch-services.py): CpuTracker and secure-window fixes.
 smali=$project/artifacts/smali-tools
 mkdir -p "$smali"
 for path in \

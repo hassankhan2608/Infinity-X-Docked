@@ -55,14 +55,15 @@ if [[ $flavor == gapps ]]; then
   e2fsck -fy expanded.img || [[ $? == 1 ]]
  fi
 fi
-# Infinity-X 4.x Android 17: MONITOR_CPU_USAGE is compiled out, so
-# AppProfiler$ProcessCpuThread's mLastCpuTime stays 0 and the thread spins at
-# 100% of a core after host uptime exceeds ~74.57 h. Patch services.jar to set
-# mLastCpuTime in updateCpuStatsNow so the wait delay stays valid.
+# Infinity-X 4.x Android 17 services.jar fixes (patch-services.py):
+# - AppProfiler's CpuTracker spins at 100% of a core after ~74.57 h host uptime
+#   because MONITOR_CPU_USAGE is compiled out and mLastCpuTime is never set.
+# - WindowManager ignores disable_secure_windows unless ro.debuggable=1, which
+#   leaves FLAG_SECURE windows black in screenshots and scrcpy on a user build.
 mkdir -p "$stage/system/framework"
 debugfs -R "dump /system/framework/services.jar $stage/services.jar.orig" expanded.img >/dev/null 2>&1
 test -s "$stage/services.jar.orig"
-"$project/patch-appprofiler.sh" "$stage/services.jar.orig" "$stage/system/framework/services.jar"
+python3 "$project/patch-services.py" "$stage/services.jar.orig" "$stage/system/framework/services.jar"
 rm -f "$stage/services.jar.orig"
 private=/system/lib64/redroid-init
 mkdir -p "$stage$private" "$stage/system/bin"

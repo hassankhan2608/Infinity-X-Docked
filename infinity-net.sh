@@ -29,6 +29,15 @@ if [ ! -f "$nav_marker" ]; then
  /system/bin/input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
  $BB touch "$nav_marker"
 fi
+# Show FLAG_SECURE windows (WhatsApp two-step PIN, Google sign-in, Chrome
+# incognito, lock-screen setup) in screenshots and scrcpy instead of a black
+# screen. WindowManager only honors this setting because patch-services.py drops
+# its ro.debuggable gate. Applied once per data volume, so a later
+# `settings put secure disable_secure_windows 0` sticks.
+secure_marker=/data/misc/infinity-secure-windows-v1
+if [ ! -f "$secure_marker" ]; then
+ /system/bin/settings put secure disable_secure_windows 1 >/dev/null 2>&1 && $BB touch "$secure_marker"
+fi
 # Container GApps images have no display-based setup flow. Provision the
 # first boot and return to the launcher so ADB and scrcpy work immediately.
 if /system/bin/pm path com.google.android.gms >/dev/null 2>&1; then

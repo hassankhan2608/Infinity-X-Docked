@@ -88,7 +88,8 @@ A17 CpuTracker busy-loop diagnosis/fix (2026-12-18, host uptime ~5d 23h)
   compiled out, so mLastCpuTime stays 0; after 0x0FFFFFFF ms (~74.57h) host
   uptime, ProcessCpuThread's wait delay is negative and spins.
 - Fix: patched services.jar classes.dex AppProfiler.updateCpuStatsNow to call
-  mLastCpuTime.set(SystemClock.uptimeMillis()). Added patch-appprofiler.sh;
+  mLastCpuTime.set(SystemClock.uptimeMillis()). Added the patch (now part of
+  patch-services.py);
   prepare downloads smali/baksmali tools; assemble applies the patch and
   overlays the patched services.jar. Live 17-vanilla and 17-gapps image tags
   updated with patched jars (hashes 23f4ca190afbd07b / 5ebf998e1aef9916).
@@ -208,3 +209,32 @@ GApps-only Dokploy stack on luxcyberverse (2026-12-18)
 - Settled GApps CPU 0.52%, memory 1.979 GiB / 8 GiB, pids 2020.
 - Dokploy DB composeFile MD5 and on-disk compose MD5 both
   883ce4ef60552f4870550fa6c3c62cc5.
+
+FLAG_SECURE windows visible by default (2026-12-19)
+- Symptom: WhatsApp's two-step verification PIN screen
+  (com.whatsapp/.registration.app.VerifyTwoFactorAuth) rendered black in
+  adb screencap (23 KB vs ~6 MB for the launcher) and in the viewer; its window
+  flags include SECURE. Registration data was untouched.
+- Live unpatched container: ro.debuggable=0, settings secure
+  disable_secure_windows=1, but dumpsys window mDisableSecureWindows=false.
+  WindowManagerService$SettingsObserver.updateDisableSecureWindows() returns
+  early unless ro.debuggable=1, so the setting is a no-op on this user build.
+- Patch: patch-services.py also edits classes3.dex and removes that
+  ro.debuggable gate (const/4 v1 is kept, it is reused as the getIntForUser
+  default). Offline check on the live services.jar: 75 jar entries unchanged in
+  name and order, testzip clean, only classes.dex and classes3.dex changed.
+  Re-disassembly diff shows only AppProfiler.updateCpuStatsNow and
+  SettingsObserver.updateDisableSecureWindows (plus label renumbering) and one
+  benign smali round-trip normalization (an explicit "= false" on a static
+  final boolean in KeyguardController).
+- Sandbox A/B (fresh volume, current GHCR image, patched services.jar
+  bind-mounted, ro.debuggable=0): mDisableSecureWindows false -> true -> false
+  -> true as the setting toggled. Settings ChooseLockPassword (FLAG_SECURE):
+  screencap 23,677 bytes blank with the setting 0; 112,179 bytes, full
+  "Set a PIN" screen and keyboard, with 1; 24,034 bytes blank with 0 again.
+- Sandbox with the new infinity-net.sh also mounted and nothing set by hand:
+  marker /data/misc/infinity-secure-windows-v1 created,
+  disable_secure_windows=1, mDisableSecureWindows=true, ChooseLockPassword
+  screencap 109,393 bytes (visible), crash buffer 0. The rest of the script
+  still ran: nav marker, apps-lean marker, 31 disabled packages (identical list
+  to the live container), ip rule 30000, trust_warnings=4.
