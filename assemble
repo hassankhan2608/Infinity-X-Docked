@@ -227,5 +227,19 @@ while IFS= read -r -d '' rc; do
   mv "$rc.new" "$rc"
  fi
  sed -i -E 's#^( *exec(_background)? .*-- )(/(vendor|odm)/)#\1/system/bin/env LD_PRELOAD=libholtdroid_ashmem.so \3#' "$rc"
-done < <(find "$stage/vendor" "$stage/system/etc/init" -name '*.rc' -type f -print0)
+ done < <(find "$stage/vendor" "$stage/system/etc/init" -name '*.rc' -type f -print0)
+# Inert Magisk layer: activated by infinity-entrypoint only when ROOT_DEVICE=1.
+root_cache="$project/artifacts/root/magisk"
+if [[ ! -f "$root_cache/magisk.apk" || ! -f "$root_cache/version.env" ]]; then
+ echo "assemble: run ./prepare first; Magisk layer cache is missing" >&2
+ exit 1
+fi
+root_stage="$stage/system/etc/infinity-root/magisk"
+mkdir -p "$root_stage"
+cp -a "$root_cache/." "$root_stage/"
+install -m755 "$project/root/magisk/redroid-setup.sh" "$root_stage/"
+install -m755 "$project/root/magisk/redroid-install-manager.sh" "$root_stage/"
+install -m644 "$project/root/magisk/bootanim-addon.rc" "$root_stage/"
+grep -q '^MAGISK_VERSION=' "$root_stage/version.env"
+test -f "$root_stage/magisk.apk"
 tar -cf ram/port.tar --owner=0 --group=0 init.environ.rc -C "$stage" system vendor

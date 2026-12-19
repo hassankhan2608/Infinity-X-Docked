@@ -22,7 +22,8 @@ Environment:
   SCREENCAP_TIMEOUT      seconds allowed for screencap (default: 120; slow over
                          tailnet/SSH with software PNG encoding)
   ANDROID_CONTAINER      Android container name (default infinity-x-17-<flavor>)
-  WS_SCRCPY_CONTAINER    viewer container (default: ws-scrcpy)
+  EXPECT_ROOT            expected Magisk root state: 0 (default) or 1
+  WS_SCRCPY_CONTAINER    viewer container (default ws-scrcpy)
   CADDY_CONTAINER        proxy container (default: infinity-caddy)
   CADDY_URL              Caddy URL (default: http://127.0.0.1:8000)
   CADDY_AUTH             user:password for Caddy (else BASIC_AUTH_PASSWORD or
@@ -457,6 +458,50 @@ if [[ $flavor == gapps ]]; then
   sleep 2
 fi
 
+# Magisk root toggle (ROOT_DEVICE). The shipped default is disabled.
+expect_root=${EXPECT_ROOT:-0}
+case "$expect_root" in
+  0|1) ;;
+  *) bad "EXPECT_ROOT must be 0 or 1 (got '$expect_root')"; expect_root=0 ;;
+esac
+manager_path=$(device shell pm path com.topjohnwu.magisk 2>/dev/null | tr -d '\r' || true)
+sbin_magisk=$(device shell 'ls /sbin/magisk 2>/dev/null' | tr -d '\r' || true)
+su_path=$(device shell 'ls /system/bin/su 2>/dev/null' | tr -d '\r' || true)
+if [[ $expect_root == 1 ]]; then
+  if [[ $manager_path == package:* ]]; then
+    ok "Magisk manager installed: $manager_path"
+  else
+    bad "Magisk manager is not installed"
+  fi
+  if [[ -n $sbin_magisk ]]; then
+    ok "Magisk binary present: $sbin_magisk"
+  else
+    bad "Magisk binary missing at /sbin/magisk"
+  fi
+  if [[ -n $su_path ]]; then
+    ok "su compatibility path present: $su_path"
+  else
+    bad "su compatibility path missing at /system/bin/su"
+  fi
+  magisk_version=$(device shell '/sbin/magisk -v 2>/dev/null' | tr -d '\r' | head -1 || true)
+  if [[ -n $magisk_version ]]; then
+    ok "Magisk version: $magisk_version"
+  else
+    bad "Magisk version query failed"
+  fi
+else
+  if [[ -z $manager_path ]]; then
+    ok "Magisk manager absent"
+  else
+    ok "Magisk manager installed but inactive (previous root volume)"
+  fi
+  if [[ -z $sbin_magisk && -z $su_path ]]; then
+    ok "Magisk inactive (/sbin/magisk and su absent)"
+  else
+    bad "Magisk still active while EXPECT_ROOT=0: /sbin/magisk='$sbin_magisk' su='$su_path'"
+  fi
+fi
+
 # Crash buffer must be empty after boot/launches.
 crash_count=$(device shell "logcat -b crash -d | tr -d '\r' | grep -v '^--------- beginning of ' | grep -v '^$' | wc -l" \
   | tr -d ' \r' || true)
@@ -501,6 +546,14 @@ fi
 
 # Host checks: ws-scrcpy device visibility and Caddy 401/200.
 if (( host_checks )); then
+  root_status=$("${docker_cmd[@]}" exec "$container" sh -c \
+    'cat /data/misc/infinity-root/status 2>/dev/null' 2>/dev/null | tr -d '\r' || true)
+  if [[ $expect_root == 1 ]]; then
+    check_contains "root status" "enabled=1" "$root_status"
+    check_contains "root provider" "provider=magisk" "$root_status"
+  else
+    check_contains "root status" "enabled=0" "$root_status"
+  fi
   if "${docker_cmd[@]}" inspect "$viewer_container" >/dev/null 2>&1; then
     viewer_devices=$(timeout 15 "${docker_cmd[@]}" exec "$viewer_container" adb devices 2>/dev/null \
       | tr -d '\r' || true)

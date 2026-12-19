@@ -3,6 +3,7 @@
 set -euo pipefail
 source "$(dirname "$0")/variant"
 [[ $(uname -m) == aarch64 ]]
+"$project/prepare-root"
 mkdir -p "$out/vm"
 cd "$out"
 url=https://github.com/Doze-off/ProjectInfinity-X_gsi/releases/download/2026-12-05/Infinity-X-4.3-GSI_treble_arm64-ab-${flavor^^}-Official-20261205.img.xz

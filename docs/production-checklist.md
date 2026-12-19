@@ -26,6 +26,13 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
   The compose file references `./secrets/basic_auth_password`; `deploy/secrets/`
   and `deploy/adb/` are git-ignored and must never be committed. Rotate by
   overwriting the file and recreating only caddy (`docker compose up -d caddy`).
+- [ ] Root stays disabled in production (`ROOT_DEVICE: "${ROOT_DEVICE:-0}"` in
+      Compose, default `0`). To enable Magisk for testing, set `ROOT_DEVICE=1` and
+      recreate the container; to remove root, set `ROOT_DEVICE=0` and recreate.
+      Add `ROOT_CLEAN=1` once with `ROOT_DEVICE=0` to wipe `/data/adb` Magisk
+      state and uninstall `com.topjohnwu.magisk`. Do not leave `ROOT_DEVICE=1`
+      enabled on a remotely exposed instance; root grants are manual in the
+      Magisk app and are not a Play Integrity bypass.
 - [ ] The GApps service tracks `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps`
       with `pull_policy: always` so a redeploy picks up the latest CI build.
       Before each update record the running digest for rollback (section 5). For

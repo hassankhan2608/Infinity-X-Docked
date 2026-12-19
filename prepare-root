@@ -1,0 +1,89 @@
+#!/bin/bash
+# Cache the latest container-compatible Magisk APK and extract its inert
+# filesystem layer. The image only activates it at boot when ROOT_DEVICE=1.
+set -euo pipefail
+project=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+dest=${1:-$project/artifacts/root/magisk}
+api=https://api.github.com/repos/ayasa520/Magisk/releases/latest
+fallback_url=https://github.com/ayasa520/Magisk/releases/download/v31.1/Magisk-v31.1.apk
+fallback_sha=9d514204826bbe3765e6dbe1e958a9db97cb5c10a439b18125e63450ddf2cc3c
+mkdir -p "$(dirname "$dest")"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/infinity-root.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+url=$fallback_url
+want_sha=$fallback_sha
+tag=v31.1
+if curl -fLsS --retry 3 --max-time 30 -o "$tmp/release.json" "$api" 2>/dev/null; then
+ if meta=$(python3 - "$tmp/release.json" <<'PY'
+import json, re, sys
+try:
+    release = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit(1)
+for asset in release.get("assets") or []:
+    name = asset.get("name", "")
+    if re.fullmatch(r"Magisk-v[0-9.]+\.apk", name):
+        digest = asset.get("digest") or ""
+        if digest.startswith("sha256:"):
+            digest = digest[len("sha256:"):]
+        print(asset.get("browser_download_url", ""))
+        print(digest)
+        print(release.get("tag_name", ""))
+        break
+PY
+ ); then
+  mapfile -t fields <<< "$meta"
+  if [[ ${#fields[@]} -ge 3 && -n ${fields[0]:-} ]]; then
+   url=${fields[0]}
+   [[ -n ${fields[1]:-} ]] && want_sha=${fields[1]}
+   tag=${fields[2]:-}
+  fi
+ fi
+fi
+
+source_stamp="$url|$want_sha"
+if [[ -f "$dest/.ready" && -f "$dest/version.env" && -f "$dest/magisk.apk" &&
+      -f "$dest/.source" && $(cat "$dest/.source" 2>/dev/null) == "$source_stamp" ]]; then
+ echo "Magisk layer up to date ($(sed -n "s/^MAGISK_VERSION='\\(.*\\)'/\\1/p" "$dest/version.env"))"
+ exit 0
+fi
+
+ echo "Fetching Magisk ($tag)..."
+ curl -fsSL --retry 3 -o "$tmp/magisk.apk" "$url"
+actual=$(sha256sum "$tmp/magisk.apk" | awk '{print $1}')
+if [[ -n $want_sha && $actual != "$want_sha" ]]; then
+ echo "Magisk APK checksum mismatch: expected $want_sha, got $actual" >&2
+ exit 1
+fi
+
+mkdir -p "$tmp/unzip" "$tmp/out"
+unzip -q "$tmp/magisk.apk" 'lib/arm64-v8a/*' 'assets/*.sh' -d "$tmp/unzip"
+for name in libbusybox libmagisk libmagiskboot libmagiskinit libmagiskpolicy; do
+ [[ -f "$tmp/unzip/lib/arm64-v8a/$name.so" ]] ||
+  { echo "Magisk APK is missing lib/arm64-v8a/$name.so" >&2; exit 1; }
+done
+util="$tmp/unzip/assets/util_functions.sh"
+[[ -f $util ]] || { echo "Magisk APK is missing assets/util_functions.sh" >&2; exit 1; }
+ version=$(sed -n "s/^MAGISK_VER='\\([^']*\\)'/\\1/p" "$util" | head -1)
+ version_code=$(sed -n 's/^MAGISK_VER_CODE=\([0-9][0-9]*\)/\1/p' "$util" | head -1)
+[[ -n $version && -n $version_code ]] || { echo "Cannot read Magisk version from util_functions.sh" >&2; exit 1; }
+
+for lib in "$tmp/unzip/lib/arm64-v8a"/lib*.so; do
+ base=$(basename "$lib")
+ name=${base#lib}
+ name=${name%.so}
+ install -m 0755 "$lib" "$tmp/out/$name"
+done
+for script in "$tmp/unzip/assets"/*.sh; do
+ install -m 0755 "$script" "$tmp/out/$(basename "$script")"
+done
+install -m 0644 "$tmp/magisk.apk" "$tmp/out/magisk.apk"
+printf "MAGISK_VERSION='%s'\nMAGISK_VERSION_CODE=%s\n" "$version" "$version_code" > "$tmp/out/version.env"
+
+rm -rf "$dest"
+mv "$tmp/out" "$dest"
+printf '%s\n' "$source_stamp" > "$dest/.source"
+printf 'tag=%s\nurl=%s\nsha256=%s\n' "$tag" "$url" "$actual" > "$dest/source.env"
+touch "$dest/.ready"
+echo "Magisk layer ready: $version ($version_code), sha256 $actual"

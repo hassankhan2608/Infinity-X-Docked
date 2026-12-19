@@ -24,6 +24,8 @@ services:
       INFINITY_HEIGHT: "2410"
       INFINITY_DPI: "420"
       INFINITY_FPS: "30"
+      ROOT_DEVICE: "${ROOT_DEVICE:-0}"
+      ROOT_CLEAN: "${ROOT_CLEAN:-0}"
     healthcheck:
       test: ["CMD", "/system/bin/busybox", "sh", "-c", 'test "$(/system/bin/getprop sys.boot_completed)" = 1']
       interval: 30s

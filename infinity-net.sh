@@ -18,6 +18,14 @@ if [ -n "$table" ]; then
  $BB ip rule del pref 30000 2>/dev/null || true
  $BB ip rule add pref 30000 lookup "$table" 2>/dev/null || true
 fi
+# Complete a pending ROOT_CLEAN unroot now that the framework can uninstall
+# packages. The marker is created by infinity-entrypoint when ROOT_DEVICE=0
+# and ROOT_CLEAN=1 removed the persistent Magisk files.
+if [ -f /data/misc/infinity-root-clean-manager ]; then
+ /system/bin/pm uninstall --user 0 com.topjohnwu.magisk >/dev/null 2>&1 || true
+ /system/bin/am force-stop com.topjohnwu.magisk >/dev/null 2>&1 || true
+ $BB rm -f /data/misc/infinity-root-clean-manager
+fi
 # Android sees the host's ~24 GiB RAM rather than this container's cgroup
 # limit, so ActivityManager's Android 17 default of 1024 cached processes can
 # grow until the cgroup OOM-killer hits the container. Cap at 32 (the legacy

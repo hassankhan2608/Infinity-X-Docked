@@ -71,6 +71,8 @@ Container environment variables (`INFINITY_*`; legacy `REDROID_*` names still wo
 | `INFINITY_WIDTH` / `INFINITY_HEIGHT` | `1080` / `2410` | Pixel 11 Pro default render mode |
 | `INFINITY_DPI` | `420` | Display density |
 | `INFINITY_FPS` | `30` | Refresh rate; 30 avoids SwiftShader frame drops on CPU |
+| `ROOT_DEVICE` | `0` | `1` activates the bundled Magisk v31.1 root layer; `0` leaves root disabled |
+| `ROOT_CLEAN` | `0` | with `ROOT_DEVICE=0`: remove persistent Magisk state and uninstall the manager package |
 
 The vendor hooks still read `androidboot.redroid_*` boot arguments and
 `ro.boot.redroid_gpu_mode`; those internal names are not renamed.
@@ -284,7 +286,9 @@ ANDROID_SERIAL=100.111.110.89:5557 ./verify-adb gapps --adb-only   # workstation
  `/data/misc` markers (`infinity-nav-initialized`, `infinity-secure-windows-v1`,
  `infinity-apps-lean-v4`, `infinity-trust-warnings-v1`, `infinity-ui-defaults-v1`); policy rule
  30000 and IPv4/DNS ping; `CpuTracker` CPU; Play Store cold launch to foreground; crash buffer
- zero; launcher foreground and PNG screenshot; ws-scrcpy visibility; Caddy `401` and
+ zero; launcher foreground and PNG screenshot; Magisk root state (`EXPECT_ROOT=0` default asserts
+ manager and `/sbin/magisk` absent; `EXPECT_ROOT=1` asserts manager, `/sbin/magisk`,
+ `/system/bin/su`, and the persistent root status file); ws-scrcpy visibility; Caddy `401` and
  authenticated `200` (password read from the container secret, or `CADDY_AUTH`). It exits
  non-zero on any failure. `--adb-only` and `--strict-host` are mutually exclusive; host checks
  are skipped on a workstation without Docker/containers.
@@ -295,7 +299,18 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
 ## Limits and security
 
 - Requires `--privileged`: a container shares the host kernel. Run untrusted images on a
-  disposable host; never expose ADB to the internet.
+   disposable host; never expose ADB to the internet.
+- **Root is opt-in and off by default.** The image ships an inert Magisk v31.1 layer
+  (`/system/etc/infinity-root/magisk`); when `ROOT_DEVICE=1` the entrypoint activates it and
+  appends the container/direct-system init block to `/system/etc/init/bootanim.rc`. The manager
+  package (`com.topjohnwu.magisk`) is installed after boot; grant root manually in the app.
+  Removing `ROOT_DEVICE` (default `0`) and recreating the container disables root (no Magisk
+  daemon, `/sbin/magisk`, or `su`), but `/data/adb` and the manager app remain on the persistent
+  volume so re-enabling restores modules/grants. Set `ROOT_DEVICE=0` with `ROOT_CLEAN=1` once
+  to wipe Magisk state and uninstall the manager package. Root access is a development/test
+  feature and does not provide Play Integrity verdicts. Only Magisk is supported in this
+  milestone; kernel providers (SukiSU, BakaSU, KernelSU, KernelSU Next) and SUSFS need a
+  compatible host kernel and are deferred.
 - The image is an ARM64 Android GSI adapted to the Redroid container layer. It is **not Play
   Protect certified** and will never receive Play Integrity `deviceIntegrity` verdicts:
   `MEETS_DEVICE_INTEGRITY`/`MEETS_STRONG_INTEGRITY` require hardware-backed proof of a locked

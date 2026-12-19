@@ -68,11 +68,72 @@ fi
 
 # Keep container writes to these host-global proc files and /dev/kmsg from
 # affecting the VPS.
-for p in /proc/sysrq-trigger /proc/sys/kernel/modprobe /proc/sys/kernel/core_pattern /proc/sys/kernel/hotplug /dev/kmsg; do
+ for p in /proc/sysrq-trigger /proc/sys/kernel/modprobe /proc/sys/kernel/core_pattern /proc/sys/kernel/hotplug /dev/kmsg; do
   if [ -e "$p" ]; then
-    $BB mount --bind /dev/null "$p" >/dev/null 2>&1 || true
+   $BB mount --bind /dev/null "$p" >/dev/null 2>&1 || true
   fi
-done
+ done
+
+# Magisk root is opt-in. The image ships an inert layer; only ROOT_DEVICE=1
+# installs the active init hooks and /sbin binaries. ROOT_DEVICE=0 with
+# ROOT_CLEAN=1 wipes persistent Magisk state and asks infinity-net to
+# uninstall the manager package after the framework starts.
+root_device=${ROOT_DEVICE:-0}
+root_clean=${ROOT_CLEAN:-0}
+case "$root_device" in
+ 0|1) ;;
+ *) echo "infinity-entrypoint: ROOT_DEVICE must be 0 or 1 (got '$root_device')" >&2; exit 2 ;;
+esac
+case "$root_clean" in
+ 0|1) ;;
+ *) echo "infinity-entrypoint: ROOT_CLEAN must be 0 or 1 (got '$root_clean')" >&2; exit 2 ;;
+esac
+root_status_dir=/data/misc/infinity-root
+$BB mkdir -p "$root_status_dir"
+if [ "$root_device" = 1 ]; then
+  root_src=/system/etc/infinity-root/magisk
+  root_active=/system/etc/init/magisk
+  bootanim_rc=/system/etc/init/bootanim.rc
+  if [ ! -f "$root_src/magisk.apk" ] || [ ! -f "$root_src/version.env" ] ||
+     [ ! -f "$root_src/bootanim-addon.rc" ]; then
+    echo "infinity-entrypoint: Magisk layer is missing from the image" >&2
+    exit 1
+  fi
+  if [ "$root_clean" = 1 ]; then
+    echo "infinity-entrypoint: ROOT_CLEAN=1 is ignored while ROOT_DEVICE=1" >&2
+  fi
+  $BB mkdir -p /sbin
+  $BB rm -rf "$root_active"
+  $BB cp -a "$root_src" "$root_active"
+  if [ ! -f "$bootanim_rc" ]; then
+    echo "infinity-entrypoint: $bootanim_rc is missing" >&2
+    exit 1
+  fi
+  if ! $BB grep -q '^# infinity-root-magisk$' "$bootanim_rc" 2>/dev/null; then
+    if ! $BB gzip -c "$bootanim_rc" > "$bootanim_rc.gz"; then
+      echo "infinity-entrypoint: failed to back up $bootanim_rc" >&2
+      exit 1
+    fi
+    $BB cat "$root_src/bootanim-addon.rc" >> "$bootanim_rc" || exit 1
+  fi
+  . "$root_src/version.env"
+  printf 'enabled=1\nprovider=magisk\nversion=%s\nversion_code=%s\n' \
+    "$MAGISK_VERSION" "$MAGISK_VERSION_CODE" > "$root_status_dir/status"
+  echo "infinity-entrypoint: Magisk $MAGISK_VERSION enabled (ROOT_DEVICE=1)" >&2
+else
+  if [ "$root_clean" = 1 ]; then
+    $BB rm -rf /data/adb/magisk /data/adb/modules /data/adb/modules_update \
+      /data/adb/post-fs-data.d /data/adb/service.d \
+      /data/adb/magisk.db /data/adb/magisk.db-journal \
+      /data/adb/magisk.db-wal /data/adb/magisk.db-shm \
+      /data/adb/.infinity-magisk-su-path-v1
+    $BB mkdir -p /data/misc
+    $BB touch /data/misc/infinity-root-clean-manager
+    printf 'enabled=0\nprovider=none\ncleaned=1\n' > "$root_status_dir/status"
+  else
+    printf 'enabled=0\nprovider=none\n' > "$root_status_dir/status"
+  fi
+fi
 
 exec /init qemu=1 \
   ro.hw_timeout_multiplier=2 \
