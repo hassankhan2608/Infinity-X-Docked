@@ -202,7 +202,8 @@ recorded GSI digest matches.
   (`com.google.android.googlequicksearchbox`), Turbo/Device Health, Settings Intelligence,
   Android Auto, Restore, Work DPC, Flipendo (Extreme Battery Saver), location history, config
   updater, partner setup, AI/emoji wallpapers, Magic Portrait, NFC tag, Android System
-  Intelligence, Digital Wellbeing, Setup Wizard + its search selector, print recommendation,
+  Intelligence, Digital Wellbeing, Setup Wizard + its search selector (APKs stripped too),
+  print recommendation,
   Aperture Lens launcher, wallpaper effects, TalkBack, Switch Access and the Play auto-install
   config. **Screenshot markup (`com.google.android.markup`) stays enabled for screenshot
   editing.** Most of these APKs are also removed from the image, so their `pm disable-user`

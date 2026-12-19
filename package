@@ -108,6 +108,12 @@ strip=(
  system/system_ext/priv-app/Iwlan
  system/priv-app/MtkInCallService
  system/app/QcRilAm
+ # Setup Wizard crashes with an AppCompat theme error before infinity-net can
+ # disable it, triggering a RescueParty reboot loop on fresh volumes.
+ system/product/priv-app/SetupWizardPrebuilt_versioned
+ system/system_ext/priv-app/SetupWizardPixelPrebuilt_versioned
+ system/product/overlay/PixelSetupWizardOverlay2024_GMS.apk
+ system/product/overlay/PixelSetupWizardOverlayExpressive_GMS.apk
  system/product/overlay/AxQuickLook__infinity_gsi__auto_generated_rro_product.apk
  system/product/overlay/ColumbusService__infinity_gsi__auto_generated_rro_product.apk
  system/product/overlay/GameSpace__infinity_gsi__auto_generated_rro_product.apk
