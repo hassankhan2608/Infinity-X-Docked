@@ -238,3 +238,22 @@ FLAG_SECURE windows visible by default (2026-12-19)
   screencap 109,393 bytes (visible), crash buffer 0. The rest of the script
   still ran: nav marker, apps-lean marker, 31 disabled packages (identical list
   to the live container), ip rule 30000, trust_warnings=4.
+
+Published image check (CI run 50457553229, commit accd34b, 2026-12-19)
+- Both matrix jobs succeeded (vanilla 10m23s, gapps 10m48s). assemble ran
+  patch-services.py on the runner; it exits non-zero if either patch pattern
+  does not match exactly once.
+- Anonymous manifests: 17-gapps = 17-gapps-accd34b = sha256:83f00b38b8a68f5e02a0face9efa3d2596ae95736107a41fdbfcb547435d11fc
+  17-vanilla = 17-vanilla-accd34b = sha256:087117bf0160e529347e11054561e86aab78b7f9b1f0c4490a612c5889499d9b
+- Fresh volumes, no bind mounts, both variants booted from the published
+  tags: Pixel 11 Pro, ro.debuggable=0, CP4A.261205.008.B2 fingerprint,
+  disable_secure_windows=1 and mDisableSecureWindows=true with nothing set by
+  hand, markers created, crash buffer 0.
+- Settings ChooseLockPassword (FLAG_SECURE) captured in full with the keyboard:
+  108,940 bytes (gapps), 112,095 bytes (vanilla).
+- Steady state about 4 minutes after boot, both sandboxes running at once on a
+  host with 7 days uptime: gapps 3.7-13% CPU / 2.6 GiB, vanilla 3.6-3.8% CPU /
+  1.44 GiB; every system_server thread 0.0% in a 5 s window (CpuTracker fix
+  intact).
+- The live Dokploy container was not redeployed (image 19cc773ab607, started
+  2026-12-18T11:46:52Z, 0 restarts); it picks this up on the next pull.
