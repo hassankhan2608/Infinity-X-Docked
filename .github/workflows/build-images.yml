@@ -3,9 +3,19 @@ name: Build Android images
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
+    # Only changes that can alter the image trigger a rebuild. Compose, docs
+    # and verification tooling changes are deployed without rebuilding images.
+    paths:
+      - 'prepare'
+      - 'assemble'
+      - 'package'
+      - 'variant'
+      - 'patch-runtime.py'
+      - 'patch-services.py'
+      - 'patch-profile.sh'
+      - 'docker-init.sh'
+      - 'infinity-net.sh'
+      - 'infinity-c2.sh'
   workflow_dispatch:
 
 permissions:

@@ -119,25 +119,41 @@ services:
           admin off
         }
         :8080 {
-          header {
-            -Server
-            Strict-Transport-Security "max-age=31536000"
-            X-Content-Type-Options "nosniff"
-            Referrer-Policy "no-referrer"
-            X-Frame-Options "DENY"
-            Permissions-Policy "camera=(), microphone=(), geolocation=()"
-            Cross-Origin-Opener-Policy "same-origin"
+          route {
+            header {
+              -Server
+              -Via
+              -X-Powered-By
+              Strict-Transport-Security "max-age=31536000"
+              X-Content-Type-Options "nosniff"
+              Referrer-Policy "no-referrer"
+              X-Frame-Options "DENY"
+              Permissions-Policy "camera=(), microphone=(), geolocation=()"
+              Cross-Origin-Opener-Policy "same-origin"
+            }
+            request_body {
+              max_size 1MB
+            }
+            basic_auth {
+              admin $$HASH
+            }
+            reverse_proxy ws-scrcpy:8000 {
+              header_down -X-Powered-By
+              header_down -Via
+              header_down -Server
+            }
           }
-          request_body {
-            max_size 1MB
-          }
-          basic_auth {
-            admin $$HASH
-          }
-          reverse_proxy ws-scrcpy:8000 {
-            header_down -X-Powered-By
-            header_down -Via
-            header_down -Server
+          handle_errors {
+            header {
+              -Server
+              Strict-Transport-Security "max-age=31536000"
+              X-Content-Type-Options "nosniff"
+              Referrer-Policy "no-referrer"
+              X-Frame-Options "DENY"
+              Permissions-Policy "camera=(), microphone=(), geolocation=()"
+              Cross-Origin-Opener-Policy "same-origin"
+            }
+            respond "{err.status_code} {err.status_text}" {err.status_code}
           }
         }
         EOF
