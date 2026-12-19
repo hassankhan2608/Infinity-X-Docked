@@ -257,3 +257,31 @@ Published image check (CI run 50457553229, commit accd34b, 2026-12-19)
   intact).
 - The live Dokploy container was not redeployed (image 19cc773ab607, started
   2026-12-18T11:46:52Z, 0 restarts); it picks this up on the next pull.
+
+Optimization / hardening pass (2026-12-19, commits d211bbb + bdc407c + compose route fix)
+- GitHub Actions: run 50467472965 succeeded (vanilla 4m19s, gapps 5m46s) with the
+  loop/overlayfs package path (no QEMU in CI); run 50468633135 succeeded (vanilla
+  5m01s, gapps 6m33s) after dropping the clang runtime strip.
+- New GApps image: 3.07 GB (was 4.28 GB); one layer. Stripped unused VNDK APEXes,
+  disabled app APKs, vim/terminfo, srec, FaceUnlock, emoji fonts and extra
+  ringtones. Note: libclang_rt.ubsan_standalone-aarch64-android.so must stay;
+  libinput.so and libstagefright_wfd.so link against it, and stripping it made
+  zygote fail to start (first sandbox boot failed, fixed in bdc407c).
+- Fresh-volume sandbox boot 110s: 87/87 device-side verify-adb checks passed
+  (profile props android-build/331444dd6efc, generic system identity, sdk_full
+  37.2, api_level 202604, ab_update false, verifiedbootstate orange / unlocked /
+  flash.locked 0 / veritymode disabled, max_cached_processes 32, markers v3 +
+  secure-windows + trust, markup enabled, Play Store foreground, crash buffer 0).
+- Live redeploy: /data backup taken with the container stopped
+  (/var/backups/infinity-x-docked/hobby-android-ckrxkx_infinity_gapps_data-20261219T093100Z.tar.gz,
+  993 MiB, sha256 verified). Compose replaced redroid-caddy with infinity-caddy,
+  added adbnet/webnet split, INFINITY_* env, healthchecks and CPU limits; Dokploy
+  composeFile DB md5 matches the on-disk YAML (1af1c3c7d69c0daa4856c2de53eef255).
+- Live strict verification: 94 passed, 0 failed, 0 skipped. Containers healthy,
+  restarts 0. Android CPU 0.89%, RAM 2.196 GiB / 8 GiB, 1680 pids; ws-scrcpy
+  29 MiB; caddy 10 MiB. WhatsApp still installed and /data/user/0/com.whatsapp
+  intact; crash buffer 0. ws-scrcpy sees infinity-gapps:5555 and TCP 8886 from
+  the viewer works. Caddy cannot resolve infinity-gapps (not on adbnet).
+- Caddy: 401 and 200 both return Strict-Transport-Security, X-Content-Type-Options,
+  X-Frame-Options, Referrer-Policy, Permissions-Policy, COOP and hide Server;
+  handle_errors was needed because basic_auth's 401 bypasses route headers.
