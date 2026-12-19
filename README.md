@@ -144,8 +144,10 @@ recorded GSI digest matches.
 
 ### What the image does
 
-- Starts from the official Infinity-X 4.3 GSI, extracts the signed inner APEX payloads so APEX
-  activation does not require Android SELinux labels on the host kernel, and re-signs nothing.
+- Starts from the official Infinity-X 4.3 GSI, materializes its `shared_blocks` deduplication so
+  filesystem patches cannot overwrite blocks shared with other files, extracts the signed inner
+  APEX payloads so APEX activation does not require Android SELinux labels on the host kernel,
+  and re-signs nothing.
 - Uses Redroid's Android 16 Binder/servicemanager bootstrap libraries where Android 17 expects a
   container-compatible Binder environment, and keeps Android 17 Keystore with a private Redroid
   Binder transport (`/system/lib64/infinity-init` and `/system/lib64/infinity-keystore` rpath
@@ -178,15 +180,15 @@ recorded GSI digest matches.
     `/data/misc/infinity-trust-warnings-v1`)
    - `disable_secure_windows=1` once per data volume (`/data/misc/infinity-secure-windows-v1`)
    - On GApps: marks first boot provisioned, disables the GMS Setup Wizard and returns to the
-     launcher so the headless container is ready over ADB; sets stock verifier defaults
+     launcher so the headless container is ready over ADB; selects Gboard as the default IME
+     (Setup Wizard normally does this); sets stock verifier defaults
      (`package_verifier_enable=1`, `package_verifier_user_consent=1`)
    - Lean app list once per data volume (`/data/misc/infinity-apps-lean-v4`); see below
    - Every boot: reports a deterministic charging battery (100%, no `?` icon — the container
      has no battery) and keeps the display awake
    - Once per data volume (`/data/misc/infinity-ui-defaults-v1`): timezone Asia/Kolkata with
-     manual timezone (`auto_time_zone=0`, no NITZ exists), manual brightness 180, reduced
-     quick-settings tile list, screensaver-on-sleep/dock off, lock-screen sounds off, taskbar
-     education dismissed
+     manual timezone (`auto_time_zone=0`, no NITZ exists), manual brightness 180,
+     screensaver-on-sleep/dock off, lock-screen sounds off, taskbar education dismissed
    - The entrypoint creates `/data/misc/adb/adb_keys` as `system:shell` mode `0640`
      (adbd runs as `shell`).
 - The GApps image removes the optional Astrea package
@@ -205,7 +207,9 @@ recorded GSI digest matches.
   Intelligence, Digital Wellbeing, Setup Wizard + its search selector (APKs stripped too),
   print recommendation,
   Aperture Lens launcher, wallpaper effects, TalkBack, Switch Access and the Play auto-install
-  config. **Screenshot markup (`com.google.android.markup`) stays enabled for screenshot
+   config. Play Store installs its Play Auto Install config shortly after first boot; the
+   script catches and disables it once it appears. **Screenshot markup
+   (`com.google.android.markup`) stays enabled for screenshot
   editing.** Most of these APKs are also removed from the image, so their `pm disable-user`
   calls are no-ops; remaining installed-but-disabled ones can be restored with
   `pm enable --user 0 <pkg>`. Core telephony services remain running but idle. GMS, Play Store,

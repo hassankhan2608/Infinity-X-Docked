@@ -133,6 +133,12 @@ if [ ! -f "$apps_marker" ]; then
   done
   # Keep screenshot markup functional (lean-v2 disabled it on existing volumes).
   /system/bin/pm enable --user 0 com.google.android.markup >/dev/null 2>&1 || true
+  # Setup Wizard normally selects the default IME; the stripped container flow
+  # does not, and Gboard can boot in disabled-until-used state.
+  /system/bin/pm enable --user 0 com.google.android.inputmethod.latin >/dev/null 2>&1 || true
+  $BB sleep 1
+  /system/bin/ime enable --user 0 com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME >/dev/null 2>&1 || true
+  /system/bin/ime set --user 0 com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME >/dev/null 2>&1 || true
   # Baseline verifier settings (stock default is enabled); actual Play Protect
   # scanning depends on Play Store sign-in and its UI toggle.
   /system/bin/settings put global package_verifier_enable 1 >/dev/null 2>&1 || true
@@ -160,16 +166,14 @@ fi
 /system/bin/dumpsys battery set status 2 >/dev/null 2>&1 || true
 /system/bin/dumpsys battery set present 1 >/dev/null 2>&1 || true
 # One-time UI defaults for a headless container in IST: manual timezone and
-# brightness (no NITZ or light sensor), smaller quick-settings tile set,
-# screensaver/lockscreen-sound/taskbar-education leftovers cleared.
+# brightness (no NITZ or light sensor), screensaver/lockscreen-sound/taskbar
+# education leftovers cleared.
 ui_marker=/data/misc/infinity-ui-defaults-v1
 if [ ! -f "$ui_marker" ]; then
  /system/bin/settings put global auto_time_zone 0 >/dev/null 2>&1 || true
  /system/bin/setprop persist.sys.timezone Asia/Kolkata >/dev/null 2>&1 || true
  /system/bin/settings put system screen_brightness_mode 0 >/dev/null 2>&1 || true
  /system/bin/settings put system screen_brightness 180 >/dev/null 2>&1 || true
- /system/bin/settings put secure sysui_qs_tiles 'wifi,bt,dnd,airplane,screenrecord,battery,alarm,controls' >/dev/null 2>&1 || true
- /system/bin/settings delete secure qs_auto_tiles >/dev/null 2>&1 || true
  /system/bin/settings put secure screensaver_activate_on_sleep 0 >/dev/null 2>&1 || true
  /system/bin/settings put secure screensaver_activate_on_dock 0 >/dev/null 2>&1 || true
  /system/bin/settings put system lockscreen_sounds_enabled 0 >/dev/null 2>&1 || true
@@ -179,3 +183,18 @@ fi
 /system/bin/wm dismiss-keyguard >/dev/null 2>&1 || true
 /system/bin/cmd statusbar collapse >/dev/null 2>&1 || true
 /system/bin/input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+# Play Store installs its Play Auto Install config shortly after first boot,
+# after the lean block above ran. Catch it when it appears; disabled-user stays
+# sticky across updates, so later boots only re-check it once.
+if /system/bin/pm path com.google.android.gms >/dev/null 2>&1; then
+ tries=0
+ while [ "$tries" -lt 20 ]; do
+  if /system/bin/pm path android.autoinstalls.config.google.nexus >/dev/null 2>&1; then
+   /system/bin/pm disable-user --user 0 android.autoinstalls.config.google.nexus >/dev/null 2>&1 || true
+   /system/bin/am force-stop android.autoinstalls.config.google.nexus >/dev/null 2>&1 || true
+   /system/bin/pm list packages -d --user 0 2>/dev/null | $BB grep -qx 'package:android.autoinstalls.config.google.nexus' && break
+  fi
+  $BB sleep 3
+  tries=$((tries + 1))
+ done
+fi

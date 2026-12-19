@@ -8,11 +8,18 @@ stage=$(mktemp -d "$PWD/.stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 # Keep signed inner APEXes intact. In-container CAPEX decompression requires
 # Android SELinux labels that are absent on an Ubuntu kernel.
-if [[ ! -f expanded.img || ! -f expanded.digest || $(cat expanded.digest 2>/dev/null) != "$digest" ]]; then
+# Bump the suffix when assemble's filesystem changes require a fresh image.
+stamp="$digest:privblocks-v1"
+if [[ ! -f expanded.img || ! -f expanded.digest || $(cat expanded.digest 2>/dev/null) != "$stamp" ]]; then
  cp --reflink=auto "$gsi" "$stage/system.img"
  truncate -s +768M "$stage/system.img"
  e2fsck -fy "$stage/system.img" || [[ $? == 1 ]]
  resize2fs "$stage/system.img"
+ # The GSI is a deduplicated (shared_blocks) ext4 image: multiple files point
+ # at the same physical blocks with no refcounts. debugfs rm/write would free
+ # and reuse blocks still referenced by other files (for example Gboard's
+ # resources.arsc), so materialize private blocks before any debugfs write.
+ e2fsck -fy -E unshare_blocks "$stage/system.img" || [[ $? == 1 ]]
  debugfs -R 'ls -p /system/apex' "$gsi" |
   awk -F/ '$6 ~ /\.(apex|capex)$/ {print $6}' > "$stage/modules"
  test -s "$stage/modules"
@@ -35,7 +42,7 @@ if [[ ! -f expanded.img || ! -f expanded.digest || $(cat expanded.digest 2>/dev/
  done < "$stage/modules"
  e2fsck -fn "$stage/system.img"
  mv "$stage/system.img" expanded.img
- printf '%s\n' "$digest" > expanded.digest
+ printf '%s\n' "$stamp" > expanded.digest
 fi
 # GApps' Astrea package references android.system.virtualmachine, which this
 # Android 17 GSI does not ship; it crash-loops on first boot. It is optional.
