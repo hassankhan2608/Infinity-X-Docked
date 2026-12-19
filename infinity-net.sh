@@ -153,10 +153,12 @@ if [ ! -f "$trust_marker" ]; then
 fi
 # No battery hardware exists. dumpsys battery state is in-memory only, so set a
 # deterministic charging state every boot; SystemUI otherwise draws '?'.
-/system/bin/dumpsys battery set present 1 >/dev/null 2>&1 || true
+# Order matters: mark AC powered and 100% BEFORE present=1, otherwise
+# BatteryService sees present with level 0 and critically-low-battery shutdown.
+/system/bin/dumpsys battery set ac 1 >/dev/null 2>&1 || true
 /system/bin/dumpsys battery set level 100 >/dev/null 2>&1 || true
 /system/bin/dumpsys battery set status 2 >/dev/null 2>&1 || true
-/system/bin/dumpsys battery set ac 1 >/dev/null 2>&1 || true
+/system/bin/dumpsys battery set present 1 >/dev/null 2>&1 || true
 # One-time UI defaults for a headless container in IST: manual timezone and
 # brightness (no NITZ or light sensor), smaller quick-settings tile set,
 # screensaver/lockscreen-sound/taskbar-education leftovers cleared.
