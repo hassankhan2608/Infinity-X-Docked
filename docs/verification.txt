@@ -290,3 +290,44 @@ Optimization and compatibility pass (2026-12-19, bdc407c; CI run 50468633135)
 - Stats: gapps 2.1 GiB / 8 GiB, 1716 pids, 0.4% idle CPU; ws-scrcpy 29 MiB;
   caddy 10 MiB; all healthy, 0 restarts.
 - Stripped packages cannot be restored with pm enable; see package strip list.
+
+### Opt-in Magisk root layer (ROOT_DEVICE) — 2026-12-19
+
+- Commit cae91e9 "Add opt-in Magisk v31.1 root layer with runtime ROOT_DEVICE
+  toggle"; CI run 50513498179 passed for vanilla + gapps. Images pushed:
+  - gapps: sha256:0c602a04e1fda00d2f7867ae25832bea03f59eb44c514b128e6db2d6b4ecb7d9
+    (ghcr.io/hassankhan2608/infinity-x-docked@sha256:eadb0dc0e453b74e50b442f2874347a8e3ab75cfa5da1c01fb5003a6088de27e)
+  - vanilla: sha256:52b605c907fe5232fe672d64c3d0e37df2cc9d8f863c384b45c45329524a469b
+    (ghcr.io/hassankhan2608/infinity-x-docked@sha256:eaccad418b7286533a96b62a7f4d8590eb59dd04b0d3917d9b5a7e9c15a9bbec)
+- prepare-root fetched container-compatible ayasa520/Magisk v31.1
+  (versionCode 31100, APK sha256 9d514204826bbe3765e6dbe1e958a9db97cb5c10a439b18125e63450ddf2cc3c)
+  and embedded it inert at /system/etc/infinity-root/magisk.
+- Initial root boot crashed magiskpolicy 3x (`FORTIFY: fread: null FILE*`,
+  111 crash-buffer lines) because SELinux is disabled (no selinuxfs).
+  Removed the `magiskpolicy --live --magisk` init lines; final crash buffer 0.
+- GApps fresh volume ROOT_DEVICE=1: boot 67s; status enabled=1 provider=magisk
+  version=31.1 code=31100; manager com.topjohnwu.magisk v31.1 installed;
+  /sbin/magisk 31.1:MAGISK:R, magiskd pid running, /system/bin/su symlink;
+  crash 0; verify-adb --adb-only EXPECT_ROOT=1: 98 passed, 0 failed, 1 skipped.
+  After granting uid 2000 in Magisk DB, `adb shell su -c id` = uid=0(root).
+- GApps fresh volume default ROOT_DEVICE unset/0: boot 65s; status enabled=0
+  provider=none; /sbin/magisk and /system/bin/su absent; manager absent;
+  crash 0; verify-adb EXPECT_ROOT=0: 96 passed, 0 failed, 1 skipped.
+- Vanilla fresh volume ROOT_DEVICE=0: verify-adb --adb-only EXPECT_ROOT=0:
+  83 passed, 0 failed, 0 skipped. Vanilla fresh ROOT_DEVICE=1: boot 64s;
+  Magisk 31.1 active, crash 0; verify-adb EXPECT_ROOT=1: 85 passed, 0 failed,
+  0 skipped.
+- Same-volume toggle: ROOT_DEVICE=0 -> status enabled=0, no /sbin/magisk,
+  no /system/bin/su, no magiskd, crash 0; /data/adb/magisk and manager package
+  remain for re-enable. ROOT_DEVICE=0 ROOT_CLEAN=1 -> /data/adb/magisk,
+  /data/adb/modules removed, manager uninstalled, cleanup flag cleared,
+  crash 0.
+- Invalid env: ROOT_DEVICE=2 / ROOT_CLEAN=x exit 2 with
+  `infinity-entrypoint: ... must be 0 or 1` on stderr.
+- Production live updated to gapps image 0c602a04...: running/healthy,
+  restarts=0, root enabled=0/provider=none, /sbin/magisk and su absent,
+  manager absent, crash buffer 0; WhatsApp package and 96M data intact.
+  verify-adb --adb-only EXPECT_ROOT=0: 95 passed, 1 failed, 1 skipped;
+  the failure is pre-existing/latent: TelecomFramework re-enabled
+  com.android.server.telecomui on this boot although apps-lean-v4 marker is
+  present ("Successfully enabled TelecomUi for user 0" in logcat).
