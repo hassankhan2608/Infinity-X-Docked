@@ -311,7 +311,9 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
   Removing `ROOT_DEVICE` (default `0`) and recreating the container disables root (no Magisk
   daemon, `/sbin/magisk`, or `su`), but `/data/adb` and the manager app remain on the persistent
   volume so re-enabling restores modules/grants. Set `ROOT_DEVICE=0` with `ROOT_CLEAN=1` once
-  to wipe Magisk state and uninstall the manager package. Root access is a development/test
+  to wipe Magisk state and uninstall the manager package (retried across boots until the package
+  is gone; a repackaged/hidden Magisk manager under another package name must be uninstalled
+  manually). Root access is a development/test
   feature and does not provide Play Integrity verdicts. Only Magisk is supported in this
   milestone; kernel providers (SukiSU, BakaSU, KernelSU, KernelSU Next) and SUSFS need a
   compatible host kernel and are deferred. **Deferred scope:** this build targets one pinned

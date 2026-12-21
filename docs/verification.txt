@@ -332,3 +332,66 @@ Optimization and compatibility pass (2026-12-19, bdc407c; CI run 50468633135)
   the failure is pre-existing/latent: TelecomFramework re-enabled
   com.android.server.telecomui on this boot although apps-lean-v4 marker is
   present ("Successfully enabled TelecomUi for user 0" in logcat).
+
+### Full audit wave and gap fixes — 2026-12-21
+
+- Audits run in parallel (repo root layer, build/docs/trimming, live production,
+  sidebar integration, multi-GSI release research). Fixes committed in 2823f30.
+- Fixes:
+  - infinity-net re-asserts the lean disable lists every boot (Telecom enables
+    TelecomUi each boot; Play installs googlequicksearchbox/restore after the
+    one-time marker) and only clears the ROOT_CLEAN cleanup marker after
+    confirmed package removal; cancelled if root is re-enabled.
+  - docker-init neutralizes stale active hooks on ROOT_DEVICE=0, cancels clean
+    markers when enabling root, checks cp/append failures, atomically writes
+    bootanim.rc, and the init addon no longer redeclares service bootanim.
+  - root setup self-heals the /system/bin/su module symlink and excludes helper
+    scripts from /data/adb/magisk; manager installer uses its marker fast path.
+  - prepare-root uses latest release only when URL+SHA-256 digest are present
+    (pinned v31.1 fallback otherwise), re-verifies cached APK SHA-256, and swaps
+    layers from a sibling staging directory.
+  - assemble cache stamp includes assemble script hash; root build metadata is
+    not baked into the image; package label records the actual Magisk version.
+  - verify-adb checks root status/provider and pending-clean marker in
+    --adb-only too, uses test -x for su, and asserts magiskd for EXPECT_ROOT=1.
+  - README/checklist document deferred multi-GSI scope, latest-Magisk wording,
+    ADB key provisioning, secret alignment/rotation, and root checks; root-clean
+    repackaged-manager limitation documented.
+- CI run 50749187010 passed (gapps + vanilla). Images:
+  - gapps: id sha256:899098bfdd5293a99d20a275e7e946c311157e5dc7da6472f3016c77dec207af
+    digest ghcr.io/hassankhan2608/infinity-x-docked@sha256:60001af9f1f46d8ca7b9d000aa8cb0dfaf6f785fadc075f1072a55759a721c5d
+    label records "opt-in Magisk 31.1 root layer".
+  - vanilla: id sha256:6afe072607650452ccddb95cc6864bb60ad560e2c1485e97da819dccafed86e3
+    digest ghcr.io/hassankhan2608/infinity-x-docked@sha256:1f24a41bb512de17f49575df8e407cac753d6320a57dd6044d8480116a19a394
+- Fresh GApps ROOT_DEVICE=0: boot 68s; status enabled=0/provider=none; no
+  /sbin/magisk or su; telecomui disabled; googlequicksearchbox/apps.restore
+  absent; crash 0; verify-adb --adb-only EXPECT_ROOT=0: 99 passed, 0 failed,
+  1 skipped.
+- Fresh GApps ROOT_DEVICE=1: boot 67s; status enabled=1/provider=magisk
+  version=31.1 code=31100; magiskd pid 1338; /sbin/magisk 31.1:MAGISK:R;
+  /system/bin/su -> /sbin/su; manager v31.1 installed; bootanim addon only
+  action blocks; crash 0; verify-adb EXPECT_ROOT=1: 102 passed, 0 failed,
+  1 skipped.
+- Same-volume ROOT_DEVICE=0 ROOT_CLEAN=1: boot 24s; status cleaned=1; cleanup
+  marker removed; /data/adb/magisk, modules, magiskdb absent; manager and
+  active paths absent; crash 0; verify-adb EXPECT_ROOT=0: 99 passed, 0 failed,
+  1 skipped.
+- Fresh Vanilla ROOT_DEVICE=0: boot 52s; status enabled=0/provider=none;
+  crash 0; verify-adb EXPECT_ROOT=0: 86 passed, 0 failed, 0 skipped.
+- Live production: synced on-disk compose to repo md5 3ff0a1ce... and Dokploy
+  DB composeFile md5 to match; aligned secrets/basic_auth_password with the
+  active password before secret migration so client auth did not change.
+  Caddy recreated with secret mount and no BASIC_AUTH_PASSWORD in Config.Env;
+  local/TLS auth checks: noauth 401, auth 200. GApps recreated on image
+  899098bf...: running/healthy, restarts=0; root disabled
+  (enabled=0/provider=none, manager/active paths absent); all four lean
+  packages disabled; crash buffer 0 (historical Quickstep Recents NPE cleared
+  by reboot); WhatsApp package and 96M data intact. verify-adb --adb-only
+  EXPECT_ROOT=0: 99 passed, 0 failed, 1 skipped.
+- Remaining known gaps from audits: (1) GitHub token lacks `workflow` scope, so
+  CI path triggers for prepare-root/root/** and a validation job cannot be
+  pushed; (2) laughingman was offline on Tailscale (last seen 2026-12-20), so
+  its sidebar config could not be re-verified; laughtop Phone sidebar passed
+  end-to-end; (3) non-Phone Quickshell QML warnings on laughtop
+  (BarContent mirrored, StyledPopup, UtilButton) are pre-existing; (4) unrelated
+  host hobby-checkmate MongoDB is restart-looping on Oracle 7.0 kernel.
