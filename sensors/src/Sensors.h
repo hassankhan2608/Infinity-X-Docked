@@ -96,7 +96,7 @@ class Sensors : public BnSensors, public ISensorsEventCallback {
 
     void postEvents(const std::vector<Event>& events, bool wakeup) override {
         std::lock_guard<std::mutex> lock(mWriteLock);
-        if (mEventQueue == nullptr) {
+        if (events.empty() || mEventQueue == nullptr) {
             return;
         }
         if (mEventQueue->write(&events.front(), events.size())) {

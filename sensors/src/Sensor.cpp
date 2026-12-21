@@ -114,12 +114,19 @@ void Sensor::run() {
             timespec curTime;
             clock_gettime(CLOCK_BOOTTIME, &curTime);
             int64_t now = (curTime.tv_sec * kNanosecondsInSeconds) + curTime.tv_nsec;
-            int64_t nextSampleTime = mLastSampleTimeNs + mSamplingPeriodNs;
+            // On-change sensors (step counter) may be batched at period 0; polling
+            // them in a tight loop pinned a core, so poll at most once a second.
+            const int64_t period =
+                    mSamplingPeriodNs > 0 ? mSamplingPeriodNs : kNanosecondsInSeconds;
+            int64_t nextSampleTime = mLastSampleTimeNs + period;
 
             if (now >= nextSampleTime) {
                 mLastSampleTimeNs = now;
-                nextSampleTime = mLastSampleTimeNs + mSamplingPeriodNs;
-                mCallback->postEvents(readEvents(), isWakeUpSensor());
+                nextSampleTime = mLastSampleTimeNs + period;
+                std::vector<Event> events = readEvents();
+                if (!events.empty()) {
+                    mCallback->postEvents(events, isWakeUpSensor());
+                }
             }
 
             mWaitCV.wait_for(runLock, std::chrono::nanoseconds(nextSampleTime - now));
