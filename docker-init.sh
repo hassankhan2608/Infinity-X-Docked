@@ -145,7 +145,7 @@ else
       /data/adb/post-fs-data.d /data/adb/service.d \
       /data/adb/magisk.db /data/adb/magisk.db-journal \
       /data/adb/magisk.db-wal /data/adb/magisk.db-shm \
-      /data/adb/.infinity-magisk-su-path-v1
+      /data/adb/.infinity-magisk-su-path-v2
     $BB mkdir -p /data/misc
     $BB touch /data/misc/infinity-root-clean-manager
     printf 'enabled=0\nprovider=none\ncleaned=1\n' > "$root_status_dir/status"
