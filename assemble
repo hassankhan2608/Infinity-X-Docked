@@ -164,8 +164,42 @@ cat > "$stage/vendor/etc/permissions/infinity-virtual-hardware.xml" <<'XML'
     <unavailable-feature name="android.hardware.biometrics.face" />
     <unavailable-feature name="android.hardware.camera" />
     <unavailable-feature name="android.hardware.camera.any" />
-    <unavailable-feature name="android.hardware.sensor.accelerometer" />
-    <unavailable-feature name="android.hardware.sensor.compass" />
+</permissions>
+XML
+# Virtual sensors HAL (accelerometer, gyro, magnetometer, barometer, light,
+# proximity, step counter/detector, significant motion). It has no real
+# hardware behind it: motion sensors report an idle device and the step
+# counter stays constant, so no walking is ever simulated.
+mkdir -p "$stage/vendor/bin/hw" "$stage/vendor/etc/init" "$stage/vendor/etc/vintf/manifest"
+install -m755 "$project/sensors/android.hardware.sensors-service.virtual" "$stage/vendor/bin/hw/"
+cat > "$stage/vendor/etc/init/android.hardware.sensors-service.virtual.rc" <<'RC'
+service vendor.sensors-hal-virtual /vendor/bin/hw/android.hardware.sensors-service.virtual
+    class hal
+    user system
+    group system wakelock input
+    capabilities BLOCK_SUSPEND
+    rlimit rtprio 10 10
+    task_profiles ServiceCapacityLow
+RC
+cat > "$stage/vendor/etc/vintf/manifest/android.hardware.sensors-virtual.xml" <<'XML'
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.sensors</name>
+        <version>3</version>
+        <fqname>ISensors/default</fqname>
+    </hal>
+</manifest>
+XML
+cat > "$stage/vendor/etc/permissions/android.hardware.sensor.virtual.xml" <<'XML'
+<permissions>
+    <feature name="android.hardware.sensor.accelerometer" />
+    <feature name="android.hardware.sensor.gyroscope" />
+    <feature name="android.hardware.sensor.compass" />
+    <feature name="android.hardware.sensor.barometer" />
+    <feature name="android.hardware.sensor.light" />
+    <feature name="android.hardware.sensor.proximity" />
+    <feature name="android.hardware.sensor.stepcounter" />
+    <feature name="android.hardware.sensor.stepdetector" />
 </permissions>
 XML
 "$project/patch-profile.sh" "$stage"

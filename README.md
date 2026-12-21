@@ -333,7 +333,12 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
   Google's uncertified-device registration (`google.com/android/uncertified`, using the
   device's `settings get secure android_id`), which affects install eligibility only. The
   Pixel model/fingerprint is a compatibility test profile only.
-- No camera, sensors, modem/telephony hardware, fingerprint hardware, Bluetooth/Wi-Fi HAL or
+- Sensors are virtual: `sensors/` builds an AIDL sensors HAL (accelerometer, gyroscope,
+  magnetometer, barometer, light, proximity, ambient temperature, step counter/detector,
+  significant motion). There is no hardware behind it, so values are static: the device looks
+  motionless and the step counter stays at 0. Nothing simulates walking; apps that need real
+  steps must get them from a real source.
+- No camera, modem/telephony hardware, fingerprint hardware, Bluetooth/Wi-Fi HAL or
   Widevine L1/L3 DRM keys are included; the only DRM piece is a legacy HIDL ClearKey plugin with
   no active DRM HAL. There is no TTS engine; install Speech Services by Google
   (`com.google.android.tts`) from the Play Store after sign-in for text-to-speech. Calls/SMS/
