@@ -8,8 +8,10 @@ stage=$(mktemp -d "$PWD/.stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 # Keep signed inner APEXes intact. In-container CAPEX decompression requires
 # Android SELinux labels that are absent on an Ubuntu kernel.
-# Bump the suffix when assemble's filesystem changes require a fresh image.
-stamp="$digest:privblocks-v1"
+# Tie the cache to assemble's contents so edits to the filesystem pipeline
+# cannot silently reuse a stale expanded.img.
+assemble_hash=$(sha256sum "$project/assemble" | awk '{print $1}')
+stamp="$digest:privblocks-v1:$assemble_hash"
 if [[ ! -f expanded.img || ! -f expanded.digest || $(cat expanded.digest 2>/dev/null) != "$stamp" ]]; then
  cp --reflink=auto "$gsi" "$stage/system.img"
  truncate -s +768M "$stage/system.img"
@@ -237,6 +239,7 @@ fi
 root_stage="$stage/system/etc/infinity-root/magisk"
 mkdir -p "$root_stage"
 cp -a "$root_cache/." "$root_stage/"
+rm -f "$root_stage/.ready" "$root_stage/.source" "$root_stage/source.env"
 install -m755 "$project/root/magisk/redroid-setup.sh" "$root_stage/"
 install -m755 "$project/root/magisk/redroid-install-manager.sh" "$root_stage/"
 install -m644 "$project/root/magisk/bootanim-addon.rc" "$root_stage/"

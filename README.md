@@ -71,7 +71,7 @@ Container environment variables (`INFINITY_*`; legacy `REDROID_*` names still wo
 | `INFINITY_WIDTH` / `INFINITY_HEIGHT` | `1080` / `2410` | Pixel 11 Pro default render mode |
 | `INFINITY_DPI` | `420` | Display density |
 | `INFINITY_FPS` | `30` | Refresh rate; 30 avoids SwiftShader frame drops on CPU |
-| `ROOT_DEVICE` | `0` | `1` activates the bundled Magisk v31.1 root layer; `0` leaves root disabled |
+| `ROOT_DEVICE` | `0` | `1` activates the bundled latest container-compatible Magisk root layer (v31.1 at build time); `0` leaves root disabled |
 | `ROOT_CLEAN` | `0` | with `ROOT_DEVICE=0`: remove persistent Magisk state and uninstall the manager package |
 
 The vendor hooks still read `androidboot.redroid_*` boot arguments and
@@ -287,8 +287,10 @@ ANDROID_SERIAL=100.111.110.89:5557 ./verify-adb gapps --adb-only   # workstation
  `infinity-apps-lean-v4`, `infinity-trust-warnings-v1`, `infinity-ui-defaults-v1`); policy rule
  30000 and IPv4/DNS ping; `CpuTracker` CPU; Play Store cold launch to foreground; crash buffer
  zero; launcher foreground and PNG screenshot; Magisk root state (`EXPECT_ROOT=0` default asserts
- manager and `/sbin/magisk` absent; `EXPECT_ROOT=1` asserts manager, `/sbin/magisk`,
- `/system/bin/su`, and the persistent root status file); ws-scrcpy visibility; Caddy `401` and
+ root inactive: status `enabled=0`/`provider=none`, `/sbin/magisk` and `/system/bin/su` absent, no
+ pending cleanup marker, while a manager left from a previous root volume is allowed; `EXPECT_ROOT=1`
+ asserts manager, `/sbin/magisk`, executable `/system/bin/su`, running `magiskd`, version query,
+ status `enabled=1`/`provider=magisk`, and no pending cleanup marker); ws-scrcpy visibility; Caddy `401` and
  authenticated `200` (password read from the container secret, or `CADDY_AUTH`). It exits
  non-zero on any failure. `--adb-only` and `--strict-host` are mutually exclusive; host checks
  are skipped on a workstation without Docker/containers.
@@ -300,9 +302,11 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
 
 - Requires `--privileged`: a container shares the host kernel. Run untrusted images on a
    disposable host; never expose ADB to the internet.
-- **Root is opt-in and off by default.** The image ships an inert Magisk v31.1 layer
-  (`/system/etc/infinity-root/magisk`); when `ROOT_DEVICE=1` the entrypoint activates it and
-  appends the container/direct-system init block to `/system/etc/init/bootanim.rc`. The manager
+- **Root is opt-in and off by default.** The image ships an inert layer for the latest
+  container-compatible Magisk release resolved at build time (v31.1 at the time of writing; the
+  image label and `version.env` record the actual version). It lives at
+  `/system/etc/infinity-root/magisk`; when `ROOT_DEVICE=1` the entrypoint activates it and
+  appends the container/direct-system init actions to `/system/etc/init/bootanim.rc`. The manager
   package (`com.topjohnwu.magisk`) is installed after boot; grant root manually in the app.
   Removing `ROOT_DEVICE` (default `0`) and recreating the container disables root (no Magisk
   daemon, `/sbin/magisk`, or `su`), but `/data/adb` and the manager app remain on the persistent
@@ -310,7 +314,9 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
   to wipe Magisk state and uninstall the manager package. Root access is a development/test
   feature and does not provide Play Integrity verdicts. Only Magisk is supported in this
   milestone; kernel providers (SukiSU, BakaSU, KernelSU, KernelSU Next) and SUSFS need a
-  compatible host kernel and are deferred.
+  compatible host kernel and are deferred. **Deferred scope:** this build targets one pinned
+  GSI (Infinity-X 4.3, Android 17, 2026-12-05, vanilla/GApps); other GSIs such as DerpFest,
+  crDroid or Lunaris, Android 16 bases, and per-ROM patch profiles are not supported yet.
 - The image is an ARM64 Android GSI adapted to the Redroid container layer. It is **not Play
   Protect certified** and will never receive Play Integrity `deviceIntegrity` verdicts:
   `MEETS_DEVICE_INTEGRITY`/`MEETS_STRONG_INTEGRITY` require hardware-backed proof of a locked
@@ -355,9 +361,11 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
 
 ## Files
 
-- `prepare`, `assemble`, `package`, `variant`, `patch-runtime.py`, `patch-services.py`,
-  `patch-profile.sh`, `infinity-c2.sh`, `docker-init.sh`, `infinity-net.sh`, `run`,
-  `verify-adb`: build and run scripts.
+- `prepare`, `prepare-root`, `assemble`, `package`, `variant`, `patch-runtime.py`,
+  `patch-services.py`, `patch-profile.sh`, `infinity-c2.sh`, `docker-init.sh`,
+  `infinity-net.sh`, `run`, `verify-adb`: build and run scripts.
+- `root/magisk/`: container/direct-system Magisk setup, manager installer and init addon
+  (activated only when `ROOT_DEVICE=1`).
 - `guest-init`, `export-init`, `probe`: isolated QEMU probe/legacy export helpers for development.
 - `deploy/docker-compose.yml`: Dokploy stack reference (GApps + ws-scrcpy + Caddy).
 - `docs/root-cause-and-fixes.md`, `docs/verification.txt`, `docs/production-checklist.md`.

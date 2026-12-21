@@ -8,7 +8,8 @@ version_marker="$target_dir/.infinity-magisk-$MAGISK_VERSION-$MAGISK_VERSION_COD
 su_path_module=/data/adb/modules/redroid_su_path
 su_path_marker=/data/adb/.infinity-magisk-su-path-v1
 
-if [ ! -e "$su_path_marker" ]; then
+if [ ! -e "$su_path_marker" ] || [ ! -L "$su_path_module/system/bin/su" ] ||
+    [ "$(readlink "$su_path_module/system/bin/su" 2>/dev/null)" != /sbin/su ]; then
     rm -rf "$su_path_module"
     mkdir -p "$su_path_module/system/bin"
     printf '%s\n' \
@@ -35,7 +36,7 @@ rm -rf "$target_dir"
 mkdir -p "$target_dir"
 for file in "$source_dir"/*; do
     case "$file" in
-        *.apk|*/version.env|*/source.env|*/bootanim-addon.rc|*/.ready|*/.source) continue ;;
+        *.apk|*/version.env|*/source.env|*/bootanim-addon.rc|*/.ready|*/.source|*/redroid-*.sh) continue ;;
     esac
     [ -f "$file" ] || continue
     cp -p "$file" "$target_dir/"

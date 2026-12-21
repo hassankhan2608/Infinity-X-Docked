@@ -1,15 +1,7 @@
 # infinity-root-magisk
 # Container/direct-system Magisk init flow, appended to /system/etc/init/bootanim.rc
-# by infinity-entrypoint only when ROOT_DEVICE=1.
-service bootanim /system/bin/bootanimation
-    class core animation
-    user graphics
-    group graphics audio
-    disabled
-    oneshot
-    ioprio rt 0
-    task_profiles MaxPerformance
-
+# by infinity-entrypoint only when ROOT_DEVICE=1. The image's bootanim.rc already
+# defines service bootanim; adding only the action blocks avoids redeclaring it.
 on post-fs-data
     start logd
     exec u:r:su:s0 root root -- /system/bin/sh /system/etc/init/magisk/redroid-setup.sh

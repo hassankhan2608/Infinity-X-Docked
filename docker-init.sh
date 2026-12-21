@@ -89,11 +89,11 @@ case "$root_clean" in
  *) echo "infinity-entrypoint: ROOT_CLEAN must be 0 or 1 (got '$root_clean')" >&2; exit 2 ;;
 esac
 root_status_dir=/data/misc/infinity-root
+bootanim_rc=/system/etc/init/bootanim.rc
 $BB mkdir -p "$root_status_dir"
 if [ "$root_device" = 1 ]; then
   root_src=/system/etc/infinity-root/magisk
   root_active=/system/etc/init/magisk
-  bootanim_rc=/system/etc/init/bootanim.rc
   if [ ! -f "$root_src/magisk.apk" ] || [ ! -f "$root_src/version.env" ] ||
      [ ! -f "$root_src/bootanim-addon.rc" ]; then
     echo "infinity-entrypoint: Magisk layer is missing from the image" >&2
@@ -102,9 +102,13 @@ if [ "$root_device" = 1 ]; then
   if [ "$root_clean" = 1 ]; then
     echo "infinity-entrypoint: ROOT_CLEAN=1 is ignored while ROOT_DEVICE=1" >&2
   fi
+  # A previous cleanup request must not uninstall the manager while root is on.
+  $BB rm -f /data/misc/infinity-root-clean-manager "$root_status_dir/clean-packages"
   $BB mkdir -p /sbin
-  $BB rm -rf "$root_active"
-  $BB cp -a "$root_src" "$root_active"
+  $BB rm -rf "$root_active" || exit 1
+  $BB cp -a "$root_src" "$root_active" || {
+    echo "infinity-entrypoint: failed to activate $root_active" >&2; exit 1;
+  }
   if [ ! -f "$bootanim_rc" ]; then
     echo "infinity-entrypoint: $bootanim_rc is missing" >&2
     exit 1
@@ -114,13 +118,28 @@ if [ "$root_device" = 1 ]; then
       echo "infinity-entrypoint: failed to back up $bootanim_rc" >&2
       exit 1
     fi
-    $BB cat "$root_src/bootanim-addon.rc" >> "$bootanim_rc" || exit 1
+    bootanim_tmp="$bootanim_rc.infinity-tmp"
+    if ! $BB cat "$bootanim_rc" "$root_src/bootanim-addon.rc" > "$bootanim_tmp" ||
+       ! $BB mv "$bootanim_tmp" "$bootanim_rc" ||
+       ! $BB grep -q '^# infinity-root-magisk$' "$bootanim_rc"; then
+      $BB rm -f "$bootanim_tmp"
+      echo "infinity-entrypoint: failed to install Magisk init block" >&2
+      exit 1
+    fi
   fi
   . "$root_src/version.env"
   printf 'enabled=1\nprovider=magisk\nversion=%s\nversion_code=%s\n' \
     "$MAGISK_VERSION" "$MAGISK_VERSION_CODE" > "$root_status_dir/status"
   echo "infinity-entrypoint: Magisk $MAGISK_VERSION enabled (ROOT_DEVICE=1)" >&2
 else
+  # Neutralize any previously activated layer (reused container filesystem).
+  if [ -f "$bootanim_rc.gz" ] && [ -f "$bootanim_rc" ]; then
+    $BB gzip -dc "$bootanim_rc.gz" > "$bootanim_rc.infinity-tmp" &&
+      $BB mv "$bootanim_rc.infinity-tmp" "$bootanim_rc" &&
+      $BB rm -f "$bootanim_rc.gz" || true
+  fi
+  $BB rm -rf /system/etc/init/magisk 2>/dev/null || true
+  $BB rm -f /sbin/magisk /sbin/su 2>/dev/null || true
   if [ "$root_clean" = 1 ]; then
     $BB rm -rf /data/adb/magisk /data/adb/modules /data/adb/modules_update \
       /data/adb/post-fs-data.d /data/adb/service.d \

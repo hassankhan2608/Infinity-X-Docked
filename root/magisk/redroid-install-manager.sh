@@ -24,6 +24,9 @@ installed_manager_is_current() {
     [ "$installed_version" -ge "$manager_version_code" ]
 }
 
+if [ -f "$install_marker" ] && installed_manager_is_current; then
+    exit 0
+fi
 if installed_manager_is_current; then
     mark_installed
     exit 0

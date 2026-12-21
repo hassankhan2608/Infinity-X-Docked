@@ -20,11 +20,28 @@ if [ -n "$table" ]; then
 fi
 # Complete a pending ROOT_CLEAN unroot now that the framework can uninstall
 # packages. The marker is created by infinity-entrypoint when ROOT_DEVICE=0
-# and ROOT_CLEAN=1 removed the persistent Magisk files.
+# and ROOT_CLEAN=1 removed the persistent Magisk files; retry until package
+# removal succeeds. If root was re-enabled in the meantime, cancel cleanup.
 if [ -f /data/misc/infinity-root-clean-manager ]; then
- /system/bin/pm uninstall --user 0 com.topjohnwu.magisk >/dev/null 2>&1 || true
- /system/bin/am force-stop com.topjohnwu.magisk >/dev/null 2>&1 || true
- $BB rm -f /data/misc/infinity-root-clean-manager
+ if $BB grep -q '^enabled=1$' /data/misc/infinity-root/status 2>/dev/null; then
+  $BB rm -f /data/misc/infinity-root-clean-manager /data/misc/infinity-root/clean-packages
+ else
+  clean_ok=1
+  if [ -f /data/misc/infinity-root/clean-packages ]; then
+   while IFS= read -r pkg; do
+    [ -n "$pkg" ] || continue
+    /system/bin/pm uninstall --user 0 "$pkg" >/dev/null 2>&1 || true
+    /system/bin/am force-stop "$pkg" >/dev/null 2>&1 || true
+    /system/bin/pm path "$pkg" >/dev/null 2>&1 && clean_ok=0
+   done < /data/misc/infinity-root/clean-packages
+  fi
+  /system/bin/pm uninstall --user 0 com.topjohnwu.magisk >/dev/null 2>&1 || true
+  /system/bin/am force-stop com.topjohnwu.magisk >/dev/null 2>&1 || true
+  /system/bin/pm path com.topjohnwu.magisk >/dev/null 2>&1 && clean_ok=0
+  if [ "$clean_ok" = 1 ]; then
+   $BB rm -f /data/misc/infinity-root-clean-manager /data/misc/infinity-root/clean-packages
+  fi
+ fi
 fi
 # Android sees the host's ~24 GiB RAM rather than this container's cgroup
 # limit, so ActivityManager's Android 17 default of 1024 cached processes can
@@ -78,13 +95,13 @@ if /system/bin/pm path com.google.android.gms >/dev/null 2>&1; then
   /system/bin/am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 || true
  fi
 fi
-# Disable optional apps and Google extras once per data volume. Core telephony
+# Disable optional apps and Google extras on every boot. Core telephony
 # services stay enabled; only their UI apps are disabled, matching a headless
 # container with no modem. GMS, Play Store, GSF, Chrome, Contacts, Gboard,
-# Launcher, Clock and Calculator remain available.
-apps_marker=/data/misc/infinity-apps-lean-v4
-if [ ! -f "$apps_marker" ]; then
- for pkg in \
+# Launcher, Clock and Calculator remain available. Re-asserting every boot is
+# required: Telecom re-enables TelecomUi for user 0 each boot, Play can install
+# config/extras after first boot, and app updates can reset disabled state.
+for pkg in \
   com.android.dialer \
   com.android.messaging \
   com.android.server.telecomui \
@@ -105,40 +122,45 @@ if [ ! -f "$apps_marker" ]; then
   com.android.devicediagnostics \
   com.android.dynsystem \
   org.lineageos.aperture; do
+ /system/bin/pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
+ /system/bin/am force-stop "$pkg" >/dev/null 2>&1 || true
+done
+if /system/bin/pm path com.google.android.gms >/dev/null 2>&1; then
+ for pkg in \
+  com.google.android.googlequicksearchbox \
+  com.google.android.apps.turbo \
+  com.google.android.turboadapter \
+  com.google.android.gms.location.history \
+  com.google.android.configupdater \
+  com.google.android.partnersetup \
+  com.google.android.settings.intelligence \
+  com.google.android.projection.gearhead \
+  com.google.android.apps.restore \
+  com.google.android.apps.setupwizard.searchselector \
+  com.google.android.apps.work.clouddpc \
+  com.google.android.flipendo \
+  com.google.android.apps.aiwallpapers \
+  com.google.android.apps.emojiwallpaper \
+  com.google.android.apps.magicportrait \
+  com.google.android.tag \
+  com.google.android.as \
+  com.google.android.apps.wellbeing \
+  com.google.android.printservice.recommendation \
+  com.google.android.apps.googlecamera.fishfood \
+  com.google.android.wallpaper.effects \
+  com.google.android.setupwizard \
+  com.google.android.pixel.setupwizard \
+  android.autoinstalls.config.google.nexus \
+  com.google.android.marvin.talkback \
+  com.google.android.accessibility.switchaccess; do
   /system/bin/pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
   /system/bin/am force-stop "$pkg" >/dev/null 2>&1 || true
  done
+fi
+# Provider and setup defaults that only need to run once per data volume.
+apps_marker=/data/misc/infinity-apps-lean-v4
+if [ ! -f "$apps_marker" ]; then
  if /system/bin/pm path com.google.android.gms >/dev/null 2>&1; then
-  for pkg in \
-   com.google.android.googlequicksearchbox \
-   com.google.android.apps.turbo \
-   com.google.android.turboadapter \
-   com.google.android.gms.location.history \
-   com.google.android.configupdater \
-   com.google.android.partnersetup \
-   com.google.android.settings.intelligence \
-   com.google.android.projection.gearhead \
-   com.google.android.apps.restore \
-   com.google.android.apps.setupwizard.searchselector \
-   com.google.android.apps.work.clouddpc \
-   com.google.android.flipendo \
-   com.google.android.apps.aiwallpapers \
-   com.google.android.apps.emojiwallpaper \
-   com.google.android.apps.magicportrait \
-   com.google.android.tag \
-   com.google.android.as \
-   com.google.android.apps.wellbeing \
-   com.google.android.printservice.recommendation \
-   com.google.android.apps.googlecamera.fishfood \
-   com.google.android.wallpaper.effects \
-   com.google.android.setupwizard \
-   com.google.android.pixel.setupwizard \
-   android.autoinstalls.config.google.nexus \
-   com.google.android.marvin.talkback \
-   com.google.android.accessibility.switchaccess; do
-   /system/bin/pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
-   /system/bin/am force-stop "$pkg" >/dev/null 2>&1 || true
-  done
   # Keep screenshot markup functional (lean-v2 disabled it on existing volumes).
   /system/bin/pm enable --user 0 com.google.android.markup >/dev/null 2>&1 || true
   # Setup Wizard normally selects the default IME; the stripped container flow

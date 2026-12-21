@@ -159,6 +159,8 @@ test -f "$merged/system/etc/infinity-root/magisk/version.env"
 test -x "$merged/system/etc/infinity-root/magisk/redroid-setup.sh"
 test -x "$merged/system/etc/infinity-root/magisk/redroid-install-manager.sh"
 test -f "$merged/system/etc/infinity-root/magisk/bootanim-addon.rc"
+magisk_version=$(sed -n "s/^MAGISK_VERSION='\\(.*\\)'/\\1/p" "$merged/system/etc/infinity-root/magisk/version.env")
+test -n "$magisk_version"
 [[ $flavor != gapps ]] || test -f "$merged/system/product/priv-app/GmsCore/GmsCore.apk"
 [[ $flavor != gapps ]] || test -f "$merged/system/product/priv-app/Phonesky/Phonesky.apk"
 
@@ -166,6 +168,6 @@ image=infinity-x-docked:17-$flavor
 sudo tar --numeric-owner -C "$merged" -cf - . |
  sudo docker image import --platform linux/arm64 \
   --change 'ENTRYPOINT ["/system/bin/infinity-entrypoint"]' \
-  --change 'LABEL org.opencontainers.image.description="Infinity-X 4.3 Android 17 ARM64 container for ARM64 Linux hosts with Binder; Pixel 11 Pro test profile. Test before production use."' \
+  --change "LABEL org.opencontainers.image.description=\"Infinity-X 4.3 Android 17 ARM64 container for ARM64 Linux hosts with Binder; Pixel 11 Pro test profile; opt-in Magisk ${magisk_version} root layer. Test before production use.\"" \
   - "$image"
 sudo docker image inspect "$image" --format '{{.Os}}/{{.Architecture}} {{.Size}} {{json .Config.Entrypoint}}'

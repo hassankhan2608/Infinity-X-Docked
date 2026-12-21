@@ -26,13 +26,28 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
   The compose file references `./secrets/basic_auth_password`; `deploy/secrets/`
   and `deploy/adb/` are git-ignored and must never be committed. Rotate by
   overwriting the file and recreating only caddy (`docker compose up -d caddy`).
+  When migrating an existing stack from env-based auth, copy the active password
+  into the secret file first (do not invent a new one unless rotating), then
+  redeploy; verify caddy `Config.Env` no longer contains `BASIC_AUTH_PASSWORD`
+  and the secret file matches the password clients use. A mismatched secret file
+  causes 401 while the old container env still works.
+- [ ] Provide regular ADB key files before first `up`: copy the workstation
+      `~/.android/adbkey` and `adbkey.pub` (or generate with `adb keygen`) to
+      `$CODE/adb/adbkey` (0600) and `$CODE/adb/adbkey.pub` (0644). Missing bind
+      source files make Docker create directories, breaking device auth and
+      ws-scrcpy.
 - [ ] Root stays disabled in production (`ROOT_DEVICE: "${ROOT_DEVICE:-0}"` in
       Compose, default `0`). To enable Magisk for testing, set `ROOT_DEVICE=1` and
       recreate the container; to remove root, set `ROOT_DEVICE=0` and recreate.
       Add `ROOT_CLEAN=1` once with `ROOT_DEVICE=0` to wipe `/data/adb` Magisk
-      state and uninstall `com.topjohnwu.magisk`. Do not leave `ROOT_DEVICE=1`
+      state and uninstall `com.topjohnwu.magisk`; cleanup retries across boots
+      until the manager package is actually gone. Do not leave `ROOT_DEVICE=1`
       enabled on a remotely exposed instance; root grants are manual in the
-      Magisk app and are not a Play Integrity bypass.
+      Magisk app and are not a Play Integrity bypass. Confirm default state:
+  ```bash
+  $DOCKER exec $APP cat /data/misc/infinity-root/status  # enabled=0, provider=none
+  $DOCKER exec $APP sh -c 'test -e /sbin/magisk -o -x /system/bin/su'  # expect exit 1
+  ```
 - [ ] The GApps service tracks `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps`
       with `pull_policy: always` so a redeploy picks up the latest CI build.
       Before each update record the running digest for rollback (section 5). For
@@ -86,8 +101,9 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
   3-button navigation; animation scales `0.0`; blurs off; lock screen
   disabled; trust warning bit `4`; `disable_secure_windows=1` **and**
   `mDisableSecureWindows=true`; lean packages absent or disabled (Markup
-  enabled; Aperture disabled); GMS/Play Store/GSF/keyboard/WebView/Chrome/
-  Contacts present; `package_verifier_enable=1`,
+  enabled; Aperture disabled; lean disables are re-asserted every boot because
+  Telecom re-enables TelecomUi and Play can install extras later);
+  GMS/Play Store/GSF/keyboard/WebView/Chrome/Contacts present; `package_verifier_enable=1`,
   `package_verifier_user_consent=1`; Safe Browsing db present (skipped if not
   yet populated); provisioning settings, `max_cached_processes=32`; policy
   rule `30000`; IPv4/DNS ping; `CpuTracker` CPU; Play Store cold launch;
@@ -97,7 +113,9 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
   `infinity-secure-windows-v1`, `infinity-apps-lean-v4`,
   `infinity-trust-warnings-v1`, `infinity-ui-defaults-v1`. The harness reads
   the Caddy password from the container secret `/run/secrets/basic_auth_password`
-  (or `CADDY_AUTH` env).
+  (or `CADDY_AUTH` env). Root checks also run under `--adb-only`: default
+  `EXPECT_ROOT=0` verifies status/absence/no pending cleanup marker; set
+  `EXPECT_ROOT=1` for a root-enabled test volume.
 - [ ] Confirm the public endpoint and response headers:
   ```bash
   p=$(sudo cat /etc/dokploy/compose/hobby-android-ckrxkx/code/secrets/basic_auth_password)

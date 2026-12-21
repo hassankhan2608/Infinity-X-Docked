@@ -22,7 +22,9 @@ Environment:
   SCREENCAP_TIMEOUT      seconds allowed for screencap (default: 120; slow over
                          tailnet/SSH with software PNG encoding)
   ANDROID_CONTAINER      Android container name (default infinity-x-17-<flavor>)
-  EXPECT_ROOT            expected Magisk root state: 0 (default) or 1
+  EXPECT_ROOT            expected Magisk root state: 0 (default) or 1; also
+                         checks status file, magiskd, su/magisk paths and
+                         pending ROOT_CLEAN markers
   WS_SCRCPY_CONTAINER    viewer container (default ws-scrcpy)
   CADDY_CONTAINER        proxy container (default: infinity-caddy)
   CADDY_URL              Caddy URL (default: http://127.0.0.1:8000)
@@ -464,9 +466,11 @@ case "$expect_root" in
   0|1) ;;
   *) bad "EXPECT_ROOT must be 0 or 1 (got '$expect_root')"; expect_root=0 ;;
 esac
+root_status=$(device shell 'cat /data/misc/infinity-root/status 2>/dev/null' | tr -d '\r' || true)
+clean_marker=$(device shell 'test -e /data/misc/infinity-root-clean-manager && echo present' | tr -d '\r' || true)
 manager_path=$(device shell pm path com.topjohnwu.magisk 2>/dev/null | tr -d '\r' || true)
-sbin_magisk=$(device shell 'ls /sbin/magisk 2>/dev/null' | tr -d '\r' || true)
-su_path=$(device shell 'ls /system/bin/su 2>/dev/null' | tr -d '\r' || true)
+sbin_magisk=$(device shell 'test -e /sbin/magisk && echo /sbin/magisk' | tr -d '\r' || true)
+su_path=$(device shell 'test -x /system/bin/su && echo /system/bin/su' | tr -d '\r' || true)
 if [[ $expect_root == 1 ]]; then
   if [[ $manager_path == package:* ]]; then
     ok "Magisk manager installed: $manager_path"
@@ -481,13 +485,26 @@ if [[ $expect_root == 1 ]]; then
   if [[ -n $su_path ]]; then
     ok "su compatibility path present: $su_path"
   else
-    bad "su compatibility path missing at /system/bin/su"
+    bad "su compatibility path missing or not executable at /system/bin/su"
   fi
   magisk_version=$(device shell '/sbin/magisk -v 2>/dev/null' | tr -d '\r' | head -1 || true)
   if [[ -n $magisk_version ]]; then
     ok "Magisk version: $magisk_version"
   else
     bad "Magisk version query failed"
+  fi
+  magiskd_pid=$(device shell 'pidof magiskd 2>/dev/null' | tr -d '\r' || true)
+  if [[ -n $magiskd_pid ]]; then
+    ok "magiskd running pid=$magiskd_pid"
+  else
+    bad "magiskd process not running"
+  fi
+  check_contains "root status" "enabled=1" "$root_status"
+  check_contains "root provider" "provider=magisk" "$root_status"
+  if [[ -n $clean_marker ]]; then
+    bad "pending ROOT_CLEAN marker present while EXPECT_ROOT=1"
+  else
+    ok "no pending ROOT_CLEAN marker"
   fi
 else
   if [[ -z $manager_path ]]; then
@@ -499,6 +516,13 @@ else
     ok "Magisk inactive (/sbin/magisk and su absent)"
   else
     bad "Magisk still active while EXPECT_ROOT=0: /sbin/magisk='$sbin_magisk' su='$su_path'"
+  fi
+  check_contains "root status" "enabled=0" "$root_status"
+  check_contains "root provider" "provider=none" "$root_status"
+  if [[ -n $clean_marker ]]; then
+    bad "pending ROOT_CLEAN cleanup marker still present"
+  else
+    ok "no pending ROOT_CLEAN marker"
   fi
 fi
 
@@ -546,14 +570,6 @@ fi
 
 # Host checks: ws-scrcpy device visibility and Caddy 401/200.
 if (( host_checks )); then
-  root_status=$("${docker_cmd[@]}" exec "$container" sh -c \
-    'cat /data/misc/infinity-root/status 2>/dev/null' 2>/dev/null | tr -d '\r' || true)
-  if [[ $expect_root == 1 ]]; then
-    check_contains "root status" "enabled=1" "$root_status"
-    check_contains "root provider" "provider=magisk" "$root_status"
-  else
-    check_contains "root status" "enabled=0" "$root_status"
-  fi
   if "${docker_cmd[@]}" inspect "$viewer_container" >/dev/null 2>&1; then
     viewer_devices=$(timeout 15 "${docker_cmd[@]}" exec "$viewer_container" adb devices 2>/dev/null \
       | tr -d '\r' || true)

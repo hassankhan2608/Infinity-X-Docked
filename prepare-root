@@ -34,26 +34,33 @@ for asset in release.get("assets") or []:
 PY
  ); then
   mapfile -t fields <<< "$meta"
-  if [[ ${#fields[@]} -ge 3 && -n ${fields[0]:-} ]]; then
+  # Use latest only when GitHub provides both a URL and a SHA-256 digest;
+  # otherwise keep the pinned fallback rather than mismatching URL and digest.
+  if [[ ${#fields[@]} -ge 3 && -n ${fields[0]:-} && -n ${fields[1]:-} ]]; then
    url=${fields[0]}
-   [[ -n ${fields[1]:-} ]] && want_sha=${fields[1]}
-   tag=${fields[2]:-}
+   want_sha=${fields[1]}
+   [[ -n ${fields[2]:-} ]] && tag=${fields[2]}
   fi
  fi
 fi
 
 source_stamp="$url|$want_sha"
+cached_sha=
+if [[ -f "$dest/magisk.apk" ]]; then
+ cached_sha=$(sha256sum "$dest/magisk.apk" 2>/dev/null | awk '{print $1}' || true)
+fi
 if [[ -f "$dest/.ready" && -f "$dest/version.env" && -f "$dest/magisk.apk" &&
-      -f "$dest/.source" && $(cat "$dest/.source" 2>/dev/null) == "$source_stamp" ]]; then
+      -f "$dest/.source" && $(cat "$dest/.source" 2>/dev/null) == "$source_stamp" &&
+      $cached_sha == "$want_sha" ]]; then
  echo "Magisk layer up to date ($(sed -n "s/^MAGISK_VERSION='\\(.*\\)'/\\1/p" "$dest/version.env"))"
  exit 0
 fi
 
- echo "Fetching Magisk ($tag)..."
- curl -fsSL --retry 3 -o "$tmp/magisk.apk" "$url"
+echo "Fetching Magisk ($tag)..."
+curl -fsSL --retry 3 -o "$tmp/magisk.apk" "$url"
 actual=$(sha256sum "$tmp/magisk.apk" | awk '{print $1}')
-if [[ -n $want_sha && $actual != "$want_sha" ]]; then
- echo "Magisk APK checksum mismatch: expected $want_sha, got $actual" >&2
+if [[ -z $want_sha || $actual != "$want_sha" ]]; then
+ echo "Magisk APK checksum mismatch: expected '$want_sha', got '$actual'" >&2
  exit 1
 fi
 
@@ -65,8 +72,8 @@ for name in libbusybox libmagisk libmagiskboot libmagiskinit libmagiskpolicy; do
 done
 util="$tmp/unzip/assets/util_functions.sh"
 [[ -f $util ]] || { echo "Magisk APK is missing assets/util_functions.sh" >&2; exit 1; }
- version=$(sed -n "s/^MAGISK_VER='\\([^']*\\)'/\\1/p" "$util" | head -1)
- version_code=$(sed -n 's/^MAGISK_VER_CODE=\([0-9][0-9]*\)/\1/p' "$util" | head -1)
+version=$(sed -n "s/^MAGISK_VER='\\([^']*\\)'/\\1/p" "$util" | head -1)
+version_code=$(sed -n 's/^MAGISK_VER_CODE=\([0-9][0-9]*\)/\1/p' "$util" | head -1)
 [[ -n $version && -n $version_code ]] || { echo "Cannot read Magisk version from util_functions.sh" >&2; exit 1; }
 
 for lib in "$tmp/unzip/lib/arm64-v8a"/lib*.so; do
@@ -81,8 +88,11 @@ done
 install -m 0644 "$tmp/magisk.apk" "$tmp/out/magisk.apk"
 printf "MAGISK_VERSION='%s'\nMAGISK_VERSION_CODE=%s\n" "$version" "$version_code" > "$tmp/out/version.env"
 
+stage=$(mktemp -d "$(dirname "$dest")/.magisk-layer.XXXXXX")
+trap 'rm -rf "$tmp" "$stage"' EXIT
+mv "$tmp/out" "$stage/out"
 rm -rf "$dest"
-mv "$tmp/out" "$dest"
+mv "$stage/out" "$dest"
 printf '%s\n' "$source_stamp" > "$dest/.source"
 printf 'tag=%s\nurl=%s\nsha256=%s\n' "$tag" "$url" "$actual" > "$dest/source.env"
 touch "$dest/.ready"

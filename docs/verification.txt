@@ -102,9 +102,10 @@ A17 CpuTracker busy-loop diagnosis/fix (2026-12-18, host uptime ~5d 23h)
 
 Final compatibility / UI / profile pass (2026-12-18)
 - Root causes fixed:
-  1. A17 display active mode was 720x1280 @ 15 Hz (A16 was 60 Hz). Entrypoint now
-     defaults ro.boot.redroid_width=720, height=1280, dpi=320, fps=60 and compose
-     passes them explicitly. Verified activeMode 60.00 Hz both variants.
+  1. A17 display active mode was 720x1280 @ 15 Hz (A16 was 60 Hz). At the time
+     of that pass entrypoint defaults were 720x1280 @ 15/60 Hz; current defaults
+     are 1080x2410 @ 420 dpi / 30 Hz and compose passes them explicitly.
+     Verified activeMode 60.00 Hz both variants (historical run).
   2. Fresh-volume apexd-bootstrap failed with loop device 141 because host-global
      loop numbers exceeded /dev/block/loop0-127. Entrypoint now creates loop-control
      and loop0-1023. Fresh-volume test booted in 56s.
