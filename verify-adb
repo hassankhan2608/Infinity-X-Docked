@@ -451,15 +451,19 @@ if [[ $flavor == gapps ]]; then
 
   device shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   device shell am force-stop com.android.vending >/dev/null 2>&1 || true
-  launch_out=$(device shell am start -W -a android.intent.action.MAIN \
-    -c android.intent.category.LAUNCHER -p com.android.vending 2>&1 | tr -d '\r' || true)
   resumed=""
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    resumed=$(device shell dumpsys activity activities | tr -d '\r' \
-      | grep -E 'mResumedActivity|topResumedActivity' \
-      | grep -m1 'com.android.vending/' || true)
-    if [[ -n $resumed ]]; then break; fi
-    sleep 1
+  # On a new volume Play Store updates itself, which can kill it mid-launch.
+  for attempt in 1 2 3; do
+    launch_out=$(device shell am start -W -a android.intent.action.MAIN \
+      -c android.intent.category.LAUNCHER -p com.android.vending 2>&1 | tr -d '\r' || true)
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      resumed=$(device shell dumpsys activity activities | tr -d '\r' \
+        | grep -E 'mResumedActivity|topResumedActivity' \
+        | grep -m1 'com.android.vending/' || true)
+      if [[ -n $resumed ]]; then break 2; fi
+      sleep 1
+    done
+    echo "Play Store launch attempt $attempt did not reach the foreground"
   done
   if [[ -n $resumed ]]; then
     ok "Play Store foreground: $resumed"
