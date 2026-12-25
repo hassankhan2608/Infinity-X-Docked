@@ -79,6 +79,44 @@ nodes, `apexd-bootstrap` succeeds and Android mounts the APEXes.
   `pref 30000 lookup <table>`. With it, ARP resolves, container ping works, Docker-published
   port 5556/5557 works, and `adb connect` succeeds with the mounted key.
 
+- **ADB authentication was never enforced:** the GSI's `adbd` stores `auth_required = false`
+  at the start of `main()` and has no reference to `ro.adb.secure`. Its log showed
+  `authentication not required` for every client while the property read `1`.
+  `patch-adbd.py` replaces that store with a NOP inside the APEX payload, so the compiled-in
+  default (`true`) applies.
+
+### No compiled ART boot image
+
+Zygote logged `Unable to open /system/framework/arm64/boot.art`, and
+`/data/misc/odrefresh/compilation-log.txt` recorded exit code 82 (cleanup failed) on every
+attempt, so framework code ran without ahead-of-time compilation. `odrefresh` labels its staging
+directory; without SELinux that needs `CAP_SYS_ADMIN`, which `odsign.rc` did not grant. `odsign`
+would then have required fs-verity, which the host file system lacks. `assemble` removes the
+capability restriction and makes `odsign` fall back to its own digest check.
+
+### Software rendering froze the whole container
+
+SwiftShader starts one worker per host CPU in every rendering app. With four workers and a
+2-CPU limit, one continuously animating app used the full quota in every period, and the
+kernel then paused SurfaceFlinger, `system_server` and `adbd` too. `docker-init.sh` writes
+`/SwiftShader.ini` with two workers, and Compose allows 3 CPUs over 20 ms periods. An app
+that keeps drawing in the foreground still uses CPU around the clock; press Home to stop it.
+
+### Video stayed black in every app
+
+Redroid's `gralloc.redroid.so` had no `lock_ycbcr`, so the Codec2 software decoders logged
+`C2AllocatorGralloc: failed transaction: lockYCbCr (err=-38)` for every frame. `gralloc/` rebuilds
+it with YV12 support. `boot-test` plays an H.264 clip and checks that a picture is visible.
+
+### Host kernel settings changed by the container
+
+Android's init mounts a second `/proc`, which buried the masks that `docker-init.sh` had placed
+on `modprobe` and `core_pattern`. On the VPS `kernel.modprobe` was empty (no module autoloading)
+and `kernel.unprivileged_bpf_disabled` was `0` for the whole host; Android's `netbpfload` writes
+the latter. The masks are now applied from `init.rc` in `early-init`, and `netd` has `CAP_BPF`.
+`boot-test` compares the host settings before and after. A host that ran an older image keeps the
+changed values until it reboots or they are set back.
+
 ### GApps compressed APEX with `.apex` suffix
 
 `com.google.android.extservices.apex` in the GApps GSI is actually a compressed CAPEX
@@ -221,7 +259,7 @@ animations 0, lock screen disabled, trust_warnings=4, crash buffer 0.
   `CP4A.261205.008.B2`, incremental `16937301`, SPL `2026-12-05`, description
   `generic_system_google-user 17 CP4A.261205.008.B2 16937301 release-keys`, partition dates,
   UUID, `sdk_full=37.2`, `ro.board.api_level=202604`, `ro.vendor.build.svn=18`,
-  `ro.odm.build.media_performance_class=37`, `ro.build.ab_update=false`. Product/vendor/ODM/
+  `ro.build.ab_update=false`. Product/vendor/ODM/
   system_ext fingerprints are `google/grizzly/grizzly:...`; the shared system partition keeps
   the stock `google/generic_system_google/generic:...` fingerprint.
 - `assemble` removes `phh-device-props.sh` from `vndk.rc` so `ro.product.system.*` stays
@@ -250,7 +288,7 @@ animations 0, lock screen disabled, trust_warnings=4, crash buffer 0.
   (`5556` vanilla, `5557` gapps).
 - Pixel 11 Pro model/device/name/brand/fingerprint properties are applied in
   system, vendor and ODM property files; unavailable-feature declarations cover
-  fingerprint, face, camera, accelerometer and compass. The public OTA fingerprint is
+  fingerprint, face and camera. The public OTA fingerprint is
   profile data only.
 
 ## Verification status

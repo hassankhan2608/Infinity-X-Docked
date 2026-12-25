@@ -1,0 +1,101 @@
+#!/bin/bash
+# Boot a locally built image on a fresh volume and verify it. CI runs this
+# before publishing. It deletes the infinity-x-17-<flavor> container and its
+# data volume, so it refuses to run where they already exist.
+# Usage: ./boot-test [vanilla|gapps]
+set -euo pipefail
+source "$(dirname "$0")/variant"
+cd "$project"
+name=infinity-x-17-$flavor
+if [[ $flavor == vanilla ]]; then serial=127.0.0.1:5556; else serial=127.0.0.1:5557; fi
+if sudo docker inspect "$name" >/dev/null 2>&1 || sudo docker volume inspect "$name-data" >/dev/null 2>&1; then
+ echo "boot-test: $name or its data volume exists; refusing to touch it" >&2
+ exit 1
+fi
+tmp=$(mktemp -d)
+cleanup() {
+ rc=$?
+ if (( rc != 0 )); then
+  sudo docker logs --tail 50 "$name" 2>&1 || true
+  guest 'logcat -b all -d -t 3000; getprop' > "$out/boot-test.log" 2>&1 || true
+  tail -n 150 "$out/boot-test.log" || true
+ fi
+ sudo docker rm -f "$name" >/dev/null 2>&1 || true
+ sudo docker volume rm "$name-data" >/dev/null 2>&1 || true
+ rm -rf "$tmp"
+}
+trap cleanup EXIT
+guest() { sudo docker exec "$name" /system/bin/sh -c "$1"; }
+
+wait_ready() {
+ local start=$SECONDS
+ until [[ $(guest 'getprop sys.boot_completed' 2>/dev/null) == 1 ]]; do
+  if (( SECONDS - start > 900 )); then echo "boot-test: no boot after 900 s" >&2; return 1; fi
+  sleep 3
+ done
+ echo "boot-test: $1 boot took $((SECONDS - start)) s"
+ # infinity-net applies the network rule and first-boot defaults.
+ until [[ $(guest 'getprop init.svc.infinity_net') == stopped ]]; do
+  if (( SECONDS - start > 1200 )); then echo "boot-test: infinity-net did not finish" >&2; return 1; fi
+  sleep 3
+ done
+}
+
+[[ -f $HOME/.android/adbkey ]] || { mkdir -p "$HOME/.android"; adb keygen "$HOME/.android/adbkey"; }
+sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+# netd restarts forever without these (README, host requirements).
+sudo modprobe -a ip{,6}table_{filter,mangle,nat,raw} ip{,6}t_REJECT \
+ xt_{bpf,comment,connmark,conntrack,limit,mark,NFLOG,owner,policy,quota,state,tcpudp,TCPMSS,u32}
+# init also raises kptr_restrict to 2, which only hides more from the host's users.
+host_sysctls() {
+ sudo sysctl kernel.unprivileged_bpf_disabled kernel.sysrq kernel.modprobe kernel.core_pattern \
+  kernel.perf_event_paranoid kernel.panic_on_oops vm.overcommit_memory
+}
+host_sysctls > "$tmp/sysctl.before"
+./run "$flavor"
+wait_ready first
+./verify-adb "$flavor" --adb-only
+
+# SwiftShader workers follow INFINITY_RENDER_THREADS, not the host CPU count.
+workers=$(guest "cat /proc/\$(pidof surfaceflinger)/task/*/comm | grep -c '^Thread<'")
+echo "boot-test: $workers SwiftShader workers in surfaceflinger"
+[[ $workers -eq 2 ]]
+guest 'grep -q /boot.art /proc/$(pidof system_server)/maps'
+echo "boot-test: system_server maps a compiled boot image"
+guest 'timeout 900 pm bg-dexopt-job'
+
+# Play an H.264 clip and require a visible picture, not just a running player.
+shell() { adb -s "$serial" shell "$1" | tr -d '\r'; }
+videos=content://media/external/video/media
+ffmpeg -loglevel error -f lavfi -i testsrc=size=640x360:rate=24 -t 60 -pix_fmt yuv420p \
+ -c:v libx264 "$tmp/clip.mp4"
+adb -s "$serial" push "$tmp/clip.mp4" /sdcard/Movies/clip.mp4 >/dev/null
+shell 'content call --uri content://media --method scan_volume --arg external_primary' >/dev/null
+sleep 5
+id=$(shell "content query --uri $videos --projection _id" | sed -n 's/^Row.*_id=\([0-9]*\).*/\1/p' | tail -n 1)
+[[ -n $id ]]
+shell "am start -W -a android.intent.action.VIEW -d $videos/$id -t video/mp4" >/dev/null
+sleep 8
+adb -s "$serial" exec-out screencap -p > "$out/video.png"
+brightness=$(ffmpeg -loglevel error -i "$out/video.png" -vf crop=1080:560:0:890,scale=1:1:flags=area \
+ -pix_fmt gray -f rawvideo - | od -An -tu1 | tr -d ' ')
+echo "boot-test: video picture brightness $brightness"
+(( brightness > 40 ))
+shell 'input keyevent KEYCODE_HOME'
+
+# A key the container has never seen must not get a shell.
+adb keygen "$tmp/adbkey"
+unknown() { env HOME="$tmp" ADB_VENDOR_KEYS="$tmp/adbkey" ANDROID_ADB_SERVER_PORT=5099 adb "$@"; }
+unknown connect "$serial" || true
+sleep 3
+state=$(unknown -s "$serial" get-state 2>&1 || true)
+unknown kill-server
+echo "boot-test: unknown key -> $state"
+[[ $state == *unauthorized* ]]
+
+sudo docker restart -t 5 "$name" >/dev/null
+wait_ready second
+[[ $(guest 'getprop odsign.verification.success') == 1 ]]
+# The container shares the host kernel and must not retune it.
+host_sysctls | diff "$tmp/sysctl.before" -
+echo "boot-test: $flavor passed"

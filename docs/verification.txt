@@ -395,3 +395,13 @@ Optimization and compatibility pass (2026-12-19, bdc407c; CI run 50468633135)
   end-to-end; (3) non-Phone Quickshell QML warnings on laughtop
   (BarContent mirrored, StyledPopup, UtilButton) are pre-existing; (4) unrelated
   host hobby-checkmate MongoDB is restart-looping on Oracle 7.0 kernel.
+
+### Boot-tested CI, ADB auth, ART, rendering, sensors, video — 2026-12-25
+
+- PR #1, CI run 51793354538 on GitHub ARM64 runners, fresh volumes: gapps 110
+  passed, 0 failed, 1 skipped; vanilla 97 passed, 0 failed, 0 skipped.
+- First boot 46 s gapps / 37 s vanilla including ART compilation; second boot
+  18 s / 19 s. odsign.verification.success=1; system_server maps boot.art.
+- Unknown ADB key: "device unauthorized". Two SwiftShader workers per process.
+- H.264 clip shows a picture (black before). Host sysctls unchanged by a boot.
+- Not deployed to production; interactive smoothness there is not measured yet.

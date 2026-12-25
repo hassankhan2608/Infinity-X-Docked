@@ -2,8 +2,9 @@
 # Rebuilds the virtual sensors HAL (AOSP android16-release sensors AIDL example,
 # extended with step counter/detector and significant motion).
 # Needs: Android NDK r27c (linux-x86_64) at $NDK with libc++'s __config_site
-# namespace switched __ndk1 -> __1 (platform libc++ ABI), SDK build-tools aidl at
-# $AIDL, and link-time copies of the image's vendor/system libs in $LIBS:
+# namespace switched __ndk1 -> __1 (platform libc++ ABI), SDK build-tools 35 aidl
+# at $AIDL (36 generates code the r27c binder headers cannot compile), and
+# link-time copies of the image's vendor/system libs in $LIBS:
 #   vendor: libfmq libbase libcutils libutils; system: libc++ libbinder_ndk liblog.
 # AOSP header trees (libfmq, libbase, libutils, libcutils, liblog, libbinder ndk,
 # libhardware_legacy, sensors/common aidl_api) are expected under $SRC.

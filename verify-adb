@@ -168,10 +168,18 @@ check_eq "ro.build.uuid" "$uuid" "$(prop ro.build.uuid)"
 check_eq "ro.board.api_level" 202604 "$(prop ro.board.api_level)"
 check_eq "ro.vendor.build.version.sdk_full" 37.2 "$(prop ro.vendor.build.version.sdk_full)"
 check_eq "ro.vendor.build.svn" 18 "$(prop ro.vendor.build.svn)"
-check_eq "ro.odm.build.media_performance_class" 37 "$(prop ro.odm.build.media_performance_class)"
 check_eq "ro.build.ab_update" false "$(prop ro.build.ab_update)"
 check_eq "ro.debuggable" 0 "$(prop ro.debuggable)"
 check_eq "ro.adb.secure" 1 "$(prop ro.adb.secure)"
+# ro.adb.secure alone proves nothing: the stock GSI adbd ignores it. adbd logs
+# this line for every connection it accepts without checking a key.
+adbd_log=$(device shell 'logcat -d -s adbd:I' | tr -d '\r')
+if [[ $adbd_log == *'authentication not required'* ]]; then
+  bad "adbd accepts connections without authentication"
+else
+  ok "adbd authenticates connections"
+fi
+check_eq "odsign.verification.success (ART boot image compiled)" 1 "$(prop odsign.verification.success)"
 check_eq "ro.boot.redroid_fps" "${EXPECT_FPS:-30}" "$(prop ro.boot.redroid_fps)"
 check_eq "debug.stagefright.c2-poolmask" 327680 "$(prop debug.stagefright.c2-poolmask)"
 check_eq "ro.build.fingerprint" "$fp" "$(prop ro.build.fingerprint)"
@@ -198,6 +206,17 @@ else
 fi
 check_eq "init.svc.surfaceflinger" running "$(prop init.svc.surfaceflinger)"
 check_eq "init.svc.zygote" running "$(prop init.svc.zygote)"
+# Virtual sensors: an idle device, nothing near the proximity sensor.
+check_eq "init.svc.vendor.sensors-hal-virtual" running "$(prop init.svc.vendor.sensors-hal-virtual)"
+sensors=$(device shell dumpsys sensorservice | tr -d '\r' || true)
+for sensor in accelerometer gyroscope pressure magnetic_field light proximity \
+              step_counter step_detector significant_motion; do
+  if grep -q "type: android.sensor.$sensor(" <<< "$sensors"; then
+    ok "sensor present: $sensor"
+  else
+    bad "sensor missing: $sensor"
+  fi
+done
 
 # Display size, density and active refresh rate.
 width=${EXPECT_WIDTH:-1080}
@@ -368,15 +387,18 @@ if grep -q '^30000:' <<< "$ip_rule"; then
 else
   bad "policy rule 30000 missing (unmarked eth0 traffic may fail)"
 fi
-if device shell ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1; then
-  ok "ping 1.1.1.1 succeeded"
+# Some networks (GitHub runners) drop ICMP, so reachability uses TCP and DNS
+# only needs ping to print the resolved address.
+if device shell 'echo | toybox nc -w 5 1.1.1.1 80' >/dev/null 2>&1; then
+  ok "TCP 1.1.1.1:80 reachable"
 else
-  bad "ping 1.1.1.1 failed"
+  bad "TCP 1.1.1.1:80 unreachable"
 fi
-if device shell ping -c 1 -W 3 google.com >/dev/null 2>&1; then
-  ok "ping google.com (DNS) succeeded"
+dns_out=$(device shell 'ping -c 1 -W 3 google.com 2>&1' | tr -d '\r' || true)
+if grep -q '^PING google\.com (' <<< "$dns_out"; then
+  ok "DNS resolves google.com"
 else
-  bad "ping google.com (DNS) failed"
+  bad "DNS lookup of google.com failed: ${dns_out:-<empty>}"
 fi
 
 # system_server CpuTracker thread: sample utime+stime to catch the 100% spin.
@@ -429,15 +451,19 @@ if [[ $flavor == gapps ]]; then
 
   device shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   device shell am force-stop com.android.vending >/dev/null 2>&1 || true
-  launch_out=$(device shell am start -W -a android.intent.action.MAIN \
-    -c android.intent.category.LAUNCHER -p com.android.vending 2>&1 | tr -d '\r' || true)
   resumed=""
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    resumed=$(device shell dumpsys activity activities | tr -d '\r' \
-      | grep -E 'mResumedActivity|topResumedActivity' \
-      | grep -m1 'com.android.vending/' || true)
-    if [[ -n $resumed ]]; then break; fi
-    sleep 1
+  # On a new volume Play Store updates itself, which can kill it mid-launch.
+  for attempt in 1 2 3; do
+    launch_out=$(device shell am start -W -a android.intent.action.MAIN \
+      -c android.intent.category.LAUNCHER -p com.android.vending 2>&1 | tr -d '\r' || true)
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      resumed=$(device shell dumpsys activity activities | tr -d '\r' \
+        | grep -E 'mResumedActivity|topResumedActivity' \
+        | grep -m1 'com.android.vending/' || true)
+      if [[ -n $resumed ]]; then break 2; fi
+      sleep 1
+    done
+    echo "Play Store launch attempt $attempt did not reach the foreground"
   done
   if [[ -n $resumed ]]; then
     ok "Play Store foreground: $resumed"
