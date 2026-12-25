@@ -144,8 +144,8 @@ jobs:
           FLAVOR: ${{ matrix.flavor }}
         run: ./boot-test "$FLAVOR"
 
-      - name: Upload boot log
-        if: failure()
+      - name: Upload boot log and playback screenshot
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: boot-log-${{ matrix.flavor }}

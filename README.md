@@ -388,6 +388,9 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
 - `prepare`, `prepare-root`, `assemble`, `package`, `variant`, `patch-runtime.py`,
   `patch-services.py`, `patch-profile.sh`, `infinity-c2.sh`, `docker-init.sh`,
   `infinity-net.sh`, `run`, `verify-adb`: build and run scripts.
+- `patch-adbd.py`, `infinity-dexopt.sh`: ADB key check, daily app optimization.
+- `boot-test`: boots a built image on a fresh volume and verifies it; CI's publish gate.
+- `gralloc/`: redroid's graphics buffer library with YUV locking, needed for video playback.
 - `root/magisk/`: container/direct-system Magisk setup, manager installer and init addon
   (activated only when `ROOT_DEVICE=1`).
 - `guest-init`, `export-init`, `probe`: isolated QEMU probe/legacy export helpers for development.
