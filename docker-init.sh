@@ -75,24 +75,9 @@ if [ -n "$gpu_node" ]; then
   gpu_node_arg="androidboot.redroid_gpu_node=${gpu_node}"
 fi
 
-# Keep container writes to these host-global proc files and /dev/kmsg from
-# affecting the VPS.
- for p in /proc/sysrq-trigger /proc/sys/kernel/modprobe /proc/sys/kernel/core_pattern /proc/sys/kernel/hotplug /dev/kmsg; do
-  if [ -e "$p" ]; then
-   $BB mount --bind /dev/null "$p" >/dev/null 2>&1 || true
-  fi
- done
-
-# Android's netbpfload turns on unprivileged BPF, which would apply to the whole
-# host. Give it a private file; netd holds CAP_BPF instead (see assemble).
-bpf_sysctl=/proc/sys/kernel/unprivileged_bpf_disabled
-if [ -e "$bpf_sysctl" ]; then
-  echo 0 > /dev/.infinity-bpf
-  if ! $BB mount --bind /dev/.infinity-bpf "$bpf_sysctl"; then
-    echo "infinity-entrypoint: cannot shield $bpf_sysctl from Android" >&2
-    exit 1
-  fi
-fi
+# Android's kernel log writes must not reach the host's. Host-global /proc files
+# are shielded in init.rc (see assemble): init mounts a new /proc over this one.
+$BB mount --bind /dev/null /dev/kmsg >/dev/null 2>&1 || true
 
 # Magisk root is opt-in. The image ships an inert layer; only ROOT_DEVICE=1
 # installs the active init hooks and /sbin binaries. ROOT_DEVICE=0 with

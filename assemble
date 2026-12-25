@@ -282,13 +282,21 @@ for rc in atrace init-perfetto netbpfload; do
  debugfs -R "dump /system/etc/init/$rc.rc $stage/system/etc/init/$rc.rc" expanded.img
  test -s "$stage/system/etc/init/$rc.rc"
 done
-# The entrypoint keeps unprivileged BPF off on the host, so netd needs CAP_BPF.
+# Unprivileged BPF stays off on the host (see below), so netd needs CAP_BPF.
 debugfs -R 'cat /system/etc/init/netd.rc' expanded.img |
  sed 's/^    capabilities .*/& BPF/' > "$stage/system/etc/init/netd.rc"
 [[ $(grep -c '^    capabilities .* BPF$' "$stage/system/etc/init/netd.rc") -eq 2 ]]
-if ! grep -q '^    mount none /dev/null /proc/sysrq-trigger bind$' "$stage/system/etc/init/hw/init.rc"; then
- sed -i '/^on early-init$/a\    mount none /dev/null /proc/sysrq-trigger bind' "$stage/system/etc/init/hw/init.rc"
+# These files belong to the host kernel. netbpfload would enable unprivileged BPF
+# there, so it gets a private file to write to.
+if ! grep -q '/proc/sysrq-trigger bind$' "$stage/system/etc/init/hw/init.rc"; then
+ sed -i '/^on early-init$/a\
+    mount none /dev/null /proc/sysrq-trigger bind\
+    mount none /dev/null /proc/sys/kernel/modprobe bind\
+    mount none /dev/null /proc/sys/kernel/core_pattern bind\
+    write /dev/.infinity-bpf 0\
+    mount none /dev/.infinity-bpf /proc/sys/kernel/unprivileged_bpf_disabled bind' "$stage/system/etc/init/hw/init.rc"
 fi
+[[ $(grep -cE '^    mount none /dev/\S+ /proc/sys\S+ bind$' "$stage/system/etc/init/hw/init.rc") -eq 4 ]]
 # Holtdroid's kernel-compat/patch-rc.sh uses a vendor-local library name
 # because the vendor linker namespace cannot see the absolute system path.
 while IFS= read -r -d '' rc; do
