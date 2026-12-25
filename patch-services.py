@@ -127,6 +127,11 @@ def main():
                 zi.create_system = info.create_system
                 zi.comment = info.comment
                 zi.extra = info.extra
+                if info.filename.endswith(".dex"):
+                    # ART maps stored dex files directly only when 4-byte aligned;
+                    # otherwise every process extracts a private copy.
+                    data_start = zout.start_dir + 30 + len(info.filename) + len(zi.extra)
+                    zi.extra += bytes(-data_start % 4)
                 zout.writestr(zi, patched.get(info.filename) or zin.read(info.filename))
 
 

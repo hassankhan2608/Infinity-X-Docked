@@ -14,7 +14,9 @@ services:
     restart: unless-stopped
     pull_policy: always
     stop_grace_period: 30s
-    cpus: 2.0
+    # 3 CPUs. The 20 ms period (default 100 ms) keeps throttling pauses short.
+    cpu_period: 20000
+    cpu_quota: 60000
     mem_limit: 8g
     pids_limit: 4096
     logging: *default-logging
@@ -24,6 +26,7 @@ services:
       INFINITY_HEIGHT: "2410"
       INFINITY_DPI: "420"
       INFINITY_FPS: "30"
+      INFINITY_RENDER_THREADS: "2"
       ROOT_DEVICE: "${ROOT_DEVICE:-0}"
       ROOT_CLEAN: "${ROOT_CLEAN:-0}"
     healthcheck:
@@ -31,7 +34,8 @@ services:
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 180s
+      # A new image compiles the ART boot image on its first boot.
+      start_period: 600s
     volumes:
       - infinity_gapps_data:/data
       - ./adb/adbkey.pub:/adb_keys.pub:ro

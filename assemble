@@ -77,6 +77,14 @@ debugfs -R "dump /system/framework/services.jar $stage/services.jar.orig" expand
 test -s "$stage/services.jar.orig"
 python3 "$project/patch-services.py" "$stage/services.jar.orig" "$stage/system/framework/services.jar"
 rm -f "$stage/services.jar.orig"
+# The GSI's adbd ignores ro.adb.secure and accepts every client; re-enable
+# authentication (patch-adbd.py).
+mkdir -p "$stage/system/apex"
+debugfs -R "dump /system/apex/com.android.adbd.apex $stage/adbd.apex.orig" expanded.img >/dev/null 2>&1
+test -s "$stage/adbd.apex.orig"
+python3 "$project/patch-adbd.py" "$stage/adbd.apex.orig" "$stage/system/apex/com.android.adbd.apex"
+chmod 644 "$stage/system/apex/com.android.adbd.apex"
+rm -f "$stage/adbd.apex.orig"
 private=/system/lib64/infinity-init
 mkdir -p "$stage$private" "$stage/system/bin"
 copy_deps() {
@@ -110,6 +118,23 @@ mkdir -p "$stage/system/etc/init"
 debugfs -R 'cat /system/etc/init/keystore2.rc' expanded.img |
  sed "/^service keystore2 /a\\    setenv LD_LIBRARY_PATH $keydir" > "$stage/system/etc/init/keystore2.rc"
 grep -q 'setenv LD_LIBRARY_PATH' "$stage/system/etc/init/keystore2.rc"
+# Let odsign/odrefresh compile the ART boot image and system_server on first
+# boot. odrefresh labels its staging directory, which needs CAP_SYS_ADMIN when
+# SELinux is not active, and odsign must use its built-in digest check because
+# the host file system behind /data has no fs-verity.
+debugfs -R 'cat /system/etc/init/odsign.rc' expanded.img > "$stage/system/etc/init/odsign.rc"
+grep -q '^    capabilities SYS_NICE$' "$stage/system/etc/init/odsign.rc"
+sed -i '/^    capabilities SYS_NICE$/d' "$stage/system/etc/init/odsign.rc"
+debugfs -R "dump /system/bin/odsign $stage/system/bin/odsign" expanded.img >/dev/null 2>&1
+[[ $(grep -obUa '/proc/sys/fs/verity' "$stage/system/bin/odsign" | wc -l) -eq 1 ]]
+sed -i 's#/proc/sys/fs/verity#/proc/sys/fs/no-ver#' "$stage/system/bin/odsign"
+chmod 755 "$stage/system/bin/odsign"
+# /data is the Docker host's file system. Newer Android init versions shut down
+# ext4 /data with EXT4_IOC_SHUTDOWN on reboot, which would take the host down.
+if grep -qa EXT4_IOC_SHUTDOWN "$stage/system/bin/init"; then
+ echo "assemble: init issues EXT4_IOC_SHUTDOWN on /data; unsafe in a container" >&2
+ exit 1
+fi
 # Redroid's Android 17 compatibility: optional /proc/config.gz and ADB auth.
 mkdir -p "$stage/system/lib64" "$stage/system/system_ext/etc" "$stage/system/bin"
 for lib in libvintf.so libandroid_runtime.so; do
@@ -134,6 +159,7 @@ fi
 chmod 644 "$stage/system/system_ext/etc/build.prop"
 install -m755 "$project/docker-init.sh" "$stage/system/bin/infinity-entrypoint"
 install -m755 "$project/infinity-net.sh" "$stage/system/bin/infinity-net"
+install -m755 "$project/infinity-dexopt.sh" "$stage/system/bin/infinity-dexopt"
 install -m755 "$PWD/tools/usr/bin/busybox" "$stage/system/bin/busybox"
 cat > "$stage/system/etc/init/infinity-net.rc" <<'RC'
 service infinity_net /system/bin/infinity-net
@@ -143,12 +169,19 @@ service infinity_net /system/bin/infinity-net
     oneshot
     disabled
 
+service infinity_dexopt /system/bin/infinity-dexopt
+    class late_start
+    user root
+    group root
+    disabled
+
 on property:sys.boot_completed=1
     start infinity_net
+    start infinity_dexopt
 RC
 # The init argument parser splits model names on whitespace.
 debugfs -R 'cat /system/build.prop' "$gsi" > "$stage/system/build.prop"
-printf '\nhwservicemanager.disabled=false\n' >> "$stage/system/build.prop"
+printf '\nhwservicemanager.disabled=false\ndalvik.vm.background-dex2oat-threads=1\n' >> "$stage/system/build.prop"
 # TrebleDroid copies vendor identity again during early-fs.
 cp -a vendor "$stage/vendor"
 # Holtdroid's Codec2 script: on guest rendering with /dev/dma_heap/system,

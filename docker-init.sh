@@ -61,6 +61,15 @@ width=${INFINITY_WIDTH:-${REDROID_WIDTH:-1080}}
 height=${INFINITY_HEIGHT:-${REDROID_HEIGHT:-2410}}
 dpi=${INFINITY_DPI:-${REDROID_DPI:-420}}
 fps=${INFINITY_FPS:-${REDROID_FPS:-30}}
+# SwiftShader starts one busy render worker per host CPU in every app, whatever
+# the container's CPU limit. Fewer workers leave CPU for the UI and stop the
+# limit from freezing the whole container. It reads this file from the cwd (/).
+render_threads=${INFINITY_RENDER_THREADS:-2}
+case "$render_threads" in
+ ''|*[!0-9]*|0) echo "infinity-entrypoint: INFINITY_RENDER_THREADS must be a positive number (got '$render_threads')" >&2; exit 2 ;;
+esac
+printf '[Processor]\nThreadCount=%s\n' "$render_threads" > /SwiftShader.ini
+$BB chmod 644 /SwiftShader.ini
 gpu_node_arg=
 if [ -n "$gpu_node" ]; then
   gpu_node_arg="androidboot.redroid_gpu_node=${gpu_node}"
