@@ -16,6 +16,7 @@ on:
       - 'prepare-root'
       - 'root/**'
       - 'sensors/android.hardware.sensors-service.virtual'
+      - 'gralloc/gralloc.redroid.so'
       - 'assemble'
       - 'package'
       - 'variant'
@@ -48,7 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           shellcheck -x -S warning -e SC2024,SC2034,SC2046,SC2054 -s bash variant prepare prepare-root \
-            assemble package probe run boot-test verify-adb patch-profile.sh sensors/build.sh
+            assemble package probe run boot-test verify-adb patch-profile.sh sensors/build.sh gralloc/build.sh
           shellcheck -S warning -s sh docker-init.sh infinity-net.sh infinity-dexopt.sh \
             infinity-c2.sh guest-init export-init root/magisk/*.sh
           python3 -m py_compile patch-*.py
@@ -88,7 +89,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             busybox-static patchelf zstd e2fsprogs cpio unzip \
-            openjdk-17-jre-headless curl xz-utils adb
+            openjdk-17-jre-headless curl xz-utils adb ffmpeg
           k=$(uname -r)
           if [ ! -e "/boot/vmlinuz-$k" ] || ! modinfo binder_linux >/dev/null 2>&1; then
             sudo apt-get install -y --no-install-recommends "linux-modules-extra-$k" \
@@ -148,7 +149,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: boot-log-${{ matrix.flavor }}
-          path: artifacts/**/boot-test.log
+          path: |
+            artifacts/**/boot-test.log
+            artifacts/**/video.png
           if-no-files-found: ignore
 
       - name: Log in to GHCR

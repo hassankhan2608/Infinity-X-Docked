@@ -189,6 +189,8 @@ cp -a vendor "$stage/vendor"
 install -m755 "$project/infinity-c2.sh" "$stage/vendor/bin/infinity-c2.sh"
 sed -i 's#/vendor/bin/redroid\.c2\.sh#/vendor/bin/infinity-c2.sh#g' "$stage/vendor/etc/init/redroid.c2.rc"
 grep -q '/vendor/bin/infinity-c2\.sh' "$stage/vendor/etc/init/redroid.c2.rc"
+# Redroid's gralloc cannot lock YUV buffers, so decoded video stayed black.
+install -m644 "$project/gralloc/gralloc.redroid.so" "$stage/vendor/lib64/hw/gralloc.redroid.so"
 # The GSI advertises biometric sensors absent from the virtual vendor.
 mkdir -p "$stage/vendor/etc/permissions"
 cat > "$stage/vendor/etc/permissions/infinity-virtual-hardware.xml" <<'XML'
