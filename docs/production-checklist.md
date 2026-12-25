@@ -65,7 +65,8 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
   $DOCKER inspect infinity-x-17-gapps ws-scrcpy infinity-caddy \
     --format '{{.Name}} image={{.Config.Image}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} restarts={{.RestartCount}} NanoCpus={{.HostConfig.NanoCpus}} Memory={{.HostConfig.Memory}} Pids={{.HostConfig.PidsLimit}}'
   ```
-  Expected NanoCPUs: `2000000000`, `500000000`, `250000000`; Memory:
+  Expected NanoCPUs: `0`, `500000000`, `250000000` (Android uses `CpuPeriod=20000`,
+  `CpuQuota=60000` instead); Memory:
   `8589934592`, `268435456`, `134217728`; PidsLimit: `4096`, `256`, `256`.
   caddy `Config.Env` must not contain `BASIC_AUTH_PASSWORD` (secret mount instead).
 - [ ] Keep ADB loopback-only (`127.0.0.1:5557:5555`). Tailnet exposure through
@@ -93,7 +94,7 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
   `sys.boot_completed=1`; SDK 37 / Android 17; Pixel 11 Pro `grizzly` profile
   (`android-build`, `331444dd6efc`, generic system identity, partition
   fingerprints, description, `sdk_full=37.2`, `ro.vendor.build.svn=18`,
-  `ro.odm.build.media_performance_class=37`, `ro.board.api_level=202604`,
+  `ro.board.api_level=202604`,
   `ro.build.ab_update=false`, honest unlocked boot state `orange`/`unlocked`/
   `flash.locked=0`/`veritymode=disabled`, no `appcompat_override`/`realme`
   props); `ro.debuggable=0`, `ro.adb.secure=1`; C2 poolmask/30 Hz;
@@ -106,7 +107,8 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
   GMS/Play Store/GSF/keyboard/WebView/Chrome/Contacts present; `package_verifier_enable=1`,
   `package_verifier_user_consent=1`; Safe Browsing db present (skipped if not
   yet populated); provisioning settings, `max_cached_processes=32`; policy
-  rule `30000`; IPv4/DNS ping; `CpuTracker` CPU; Play Store cold launch;
+  rule `30000`; internet TCP and DNS; ADB authentication; compiled ART boot
+  image; virtual sensors; `CpuTracker` CPU; Play Store cold launch;
   crash buffer zero; launcher foreground; `artifacts/gapps/display.png`;
   ws-scrcpy visibility; Caddy unauthenticated `401` and authenticated `200`.
   Host checks also require `/data/misc` markers: `infinity-nav-initialized`,
@@ -151,14 +153,15 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
 - [ ] Optional: Play Store -> Settings -> Play Protect should be opened once
   after sign-in to confirm the scanning toggle is on. Google account sign-in is
   not performed by the harness. If Play Store reports the device as
-  uncertified, register the Android ID (`settings get secure android_id`) at
+  uncertified, register the Google Services Framework ID (not
+  `settings get secure android_id`) at
   `google.com/android/uncertified`; this only affects install eligibility, not
   Play Integrity verdicts.
 
 ## 2. Healthchecks and resource limits
 
-- [ ] All three containers become `healthy` (Android `start_period: 180s`,
-  checks every 30s with 5 retries -> allow up to ~330s before treating an
+- [ ] All three containers become `healthy` (Android `start_period: 600s`,
+  checks every 30s with 5 retries -> allow up to ~750s before treating an
   unhealthy Android container as failed):
   ```bash
   $DOCKER inspect infinity-x-17-gapps ws-scrcpy infinity-caddy \
@@ -167,7 +170,7 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
   Android checks `sys.boot_completed=1`, ws-scrcpy checks its Node HTTP root,
   Caddy checks an HTTP 200 or 401 response. Warm-footprint boot is ~27-60s;
   a brand-new `/data` volume can take ~60-110s under load.
-- [ ] Limits are applied: Android `2.0` CPUs, `8g`, `4096` pids; ws-scrcpy
+- [ ] Limits are applied: Android 3 CPUs, `8g`, `4096` pids; ws-scrcpy
   `0.5` CPUs, `256m`, `256` pids; Caddy `0.25` CPUs, `128m`, `256` pids.
   If software rendering feels slow while the host has idle cores, raise the
   Android CPU limit deliberately and note it rather than removing limits.
@@ -208,6 +211,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
+FINGERPRINT=$($DOCKER exec "$APP" getprop ro.build.fingerprint)
+SDK=$($DOCKER exec "$APP" getprop ro.build.version.sdk)
 $DOCKER exec "$APP" sync
 $DOCKER stop -t 60 "$APP"
 
@@ -218,8 +223,8 @@ $DOCKER stop -t 60 "$APP"
   printf 'image_ref=%s\n' "$($DOCKER inspect -f '{{.Config.Image}}' "$APP")"
   printf 'image_id=%s\n' "$($DOCKER inspect -f '{{.Image}}' "$APP")"
   printf 'repo_digests=%s\n' "$($DOCKER image inspect "$($DOCKER inspect -f '{{.Image}}' "$APP")" --format '{{json .RepoDigests}}')"
-  printf 'build_fingerprint=%s\n' "$($DOCKER exec "$APP" getprop ro.build.fingerprint 2>/dev/null || true)"
-  printf 'sdk=%s\n' "$($DOCKER exec "$APP" getprop ro.build.version.sdk 2>/dev/null || true)"
+  printf 'build_fingerprint=%s\n' "$FINGERPRINT"
+  printf 'sdk=%s\n' "$SDK"
   printf 'tar_flags=--numeric-owner --acls --xattrs --one-file-system -czf\n'
 } | sudo tee "$META" >/dev/null
 sudo chmod 0600 "$META"
@@ -339,7 +344,7 @@ BOOT_WAIT=300 ./verify-adb gapps --strict-host
    ```bash
    $DOCKER compose --env-file "$CODE/.env" -f "$COMPOSE" config -q
    $DOCKER compose --env-file "$CODE/.env" -f "$COMPOSE" pull infinity-gapps
-   $DOCKER compose --env-file "$CODE/.env" -f "$COMPOSE" up -d --wait --wait-timeout 360
+   $DOCKER compose --env-file "$CODE/.env" -f "$COMPOSE" up -d --wait --wait-timeout 900
    ```
    To pin a specific build for reproducibility, change the image line to
    `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps-<sha>@sha256:<digest>`
@@ -400,7 +405,7 @@ BOOT_WAIT=300 ./verify-adb gapps --strict-host
 - [ ] Monitor backup age/checksum failures, TLS certificate expiry, and
       `/var/backups/infinity-x-docked` disk usage.
 - [ ] Do not auto-restart on `unhealthy` alone; a booting Android container
-      can be `starting` for up to ~180s (allow ~330s before alerting).
+      can be `starting` for up to ~600s (allow ~750s before alerting).
 
 ## 8. Log rotation and disk hygiene
 

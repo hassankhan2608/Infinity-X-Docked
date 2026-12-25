@@ -282,6 +282,10 @@ for rc in atrace init-perfetto netbpfload; do
  debugfs -R "dump /system/etc/init/$rc.rc $stage/system/etc/init/$rc.rc" expanded.img
  test -s "$stage/system/etc/init/$rc.rc"
 done
+# The entrypoint keeps unprivileged BPF off on the host, so netd needs CAP_BPF.
+debugfs -R 'cat /system/etc/init/netd.rc' expanded.img |
+ sed 's/^    capabilities .*/& BPF/' > "$stage/system/etc/init/netd.rc"
+[[ $(grep -c '^    capabilities .* BPF$' "$stage/system/etc/init/netd.rc") -eq 2 ]]
 if ! grep -q '^    mount none /dev/null /proc/sysrq-trigger bind$' "$stage/system/etc/init/hw/init.rc"; then
  sed -i '/^on early-init$/a\    mount none /dev/null /proc/sysrq-trigger bind' "$stage/system/etc/init/hw/init.rc"
 fi

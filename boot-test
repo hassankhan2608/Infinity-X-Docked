@@ -43,6 +43,14 @@ wait_ready() {
 
 [[ -f $HOME/.android/adbkey ]] || { mkdir -p "$HOME/.android"; adb keygen "$HOME/.android/adbkey"; }
 sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+# netd restarts forever without these (README, host requirements).
+sudo modprobe -a ip{,6}table_{filter,mangle,nat,raw} ip{,6}t_REJECT \
+ xt_{bpf,comment,connmark,conntrack,limit,mark,NFLOG,owner,policy,quota,state,tcpudp,TCPMSS,u32}
+host_sysctls() {
+ sudo sysctl kernel.unprivileged_bpf_disabled kernel.sysrq kernel.modprobe kernel.core_pattern \
+  kernel.kptr_restrict kernel.perf_event_paranoid kernel.panic_on_oops vm.overcommit_memory
+}
+host_sysctls > "$tmp/sysctl.before"
 ./run "$flavor"
 wait_ready first
 ./verify-adb "$flavor" --adb-only
@@ -68,4 +76,6 @@ echo "boot-test: unknown key -> $state"
 sudo docker restart -t 5 "$name" >/dev/null
 wait_ready second
 [[ $(guest 'getprop odsign.verification.success') == 1 ]]
+# The container shares the host kernel and must not retune it.
+host_sysctls | diff "$tmp/sysctl.before" -
 echo "boot-test: $flavor passed"

@@ -83,6 +83,17 @@ fi
   fi
  done
 
+# Android's netbpfload turns on unprivileged BPF, which would apply to the whole
+# host. Give it a private file; netd holds CAP_BPF instead (see assemble).
+bpf_sysctl=/proc/sys/kernel/unprivileged_bpf_disabled
+if [ -e "$bpf_sysctl" ]; then
+  echo 0 > /dev/.infinity-bpf
+  if ! $BB mount --bind /dev/.infinity-bpf "$bpf_sysctl"; then
+    echo "infinity-entrypoint: cannot shield $bpf_sysctl from Android" >&2
+    exit 1
+  fi
+fi
+
 # Magisk root is opt-in. The image ships an inert layer; only ROOT_DEVICE=1
 # installs the active init hooks and /sbin binaries. ROOT_DEVICE=0 with
 # ROOT_CLEAN=1 wipes persistent Magisk state and asks infinity-net to
