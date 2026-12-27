@@ -1,0 +1,47 @@
+# Dokploy/Traefik settings of the luxcyberverse VPS, on top of docker-compose.yml:
+#   docker compose -p hobby-android-ckrxkx -f docker-compose.yml -f docker-compose.dokploy.yml up -d
+
+x-dokploy: &dokploy
+  dokploy.organization.id: 1s4omkJEhxVGQC6edVO_j
+  dokploy.project.id: bsjWmqZ9Qlju8NNqtGus-
+  dokploy.project: Hobby
+  dokploy.environment.id: ZsXElXaAKbuV4OPxbyhWD
+  dokploy.environment: production
+  dokploy.application.id: YkY-ptwyassCBgAZX7x3W
+  dokploy.application: Android
+
+services:
+  infinity-gapps:
+    environment:
+      ROOT_DEVICE: "${ROOT_DEVICE:-1}"
+    labels:
+      <<: *dokploy
+      dokploy.service: infinity-gapps
+
+  ws-scrcpy:
+    labels:
+      <<: *dokploy
+      dokploy.service: ws-scrcpy
+
+  caddy:
+    networks:
+      - dokploy-network
+    labels:
+      <<: *dokploy
+      dokploy.service: caddy
+      traefik.enable: "true"
+      traefik.docker.network: dokploy-network
+      traefik.http.routers.hobby-android-ckrxkx-14-web.rule: Host(`android.luxcyberverse.dpdns.org`)
+      traefik.http.routers.hobby-android-ckrxkx-14-web.entrypoints: web
+      traefik.http.routers.hobby-android-ckrxkx-14-web.middlewares: redirect-to-https@file
+      traefik.http.routers.hobby-android-ckrxkx-14-web.service: hobby-android-ckrxkx-14-web
+      traefik.http.services.hobby-android-ckrxkx-14-web.loadbalancer.server.port: "8080"
+      traefik.http.routers.hobby-android-ckrxkx-14-websecure.rule: Host(`android.luxcyberverse.dpdns.org`)
+      traefik.http.routers.hobby-android-ckrxkx-14-websecure.entrypoints: websecure
+      traefik.http.routers.hobby-android-ckrxkx-14-websecure.tls.certresolver: letsencrypt
+      traefik.http.routers.hobby-android-ckrxkx-14-websecure.service: hobby-android-ckrxkx-14-websecure
+      traefik.http.services.hobby-android-ckrxkx-14-websecure.loadbalancer.server.port: "8080"
+
+networks:
+  dokploy-network:
+    external: true

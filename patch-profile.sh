@@ -129,7 +129,6 @@ set_prop "$root/vendor/build.prop" ro.vendor.build.svn 18
 set_prop "$root/vendor/build.prop" ro.build.ab_update false
 patch_file "$root/vendor/odm/etc/build.prop"
 patch_product "$root/vendor/odm/etc/build.prop" ro.product.odm ro.odm.build
-set_prop "$root/vendor/odm/etc/build.prop" ro.odm.build.media_performance_class 37
 patch_file "$root/vendor/vendor_dlkm/etc/build.prop"
 patch_product "$root/vendor/vendor_dlkm/etc/build.prop" ro.product.vendor_dlkm ro.vendor_dlkm.build
 patch_file "$root/vendor/odm_dlkm/etc/build.prop"

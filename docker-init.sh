@@ -61,18 +61,23 @@ width=${INFINITY_WIDTH:-${REDROID_WIDTH:-1080}}
 height=${INFINITY_HEIGHT:-${REDROID_HEIGHT:-2410}}
 dpi=${INFINITY_DPI:-${REDROID_DPI:-420}}
 fps=${INFINITY_FPS:-${REDROID_FPS:-30}}
+# SwiftShader starts one busy render worker per host CPU in every app, whatever
+# the container's CPU limit. Fewer workers leave CPU for the UI and stop the
+# limit from freezing the whole container. It reads this file from the cwd (/).
+render_threads=${INFINITY_RENDER_THREADS:-2}
+case "$render_threads" in
+ ''|*[!0-9]*|0) echo "infinity-entrypoint: INFINITY_RENDER_THREADS must be a positive number (got '$render_threads')" >&2; exit 2 ;;
+esac
+printf '[Processor]\nThreadCount=%s\n' "$render_threads" > /SwiftShader.ini
+$BB chmod 644 /SwiftShader.ini
 gpu_node_arg=
 if [ -n "$gpu_node" ]; then
   gpu_node_arg="androidboot.redroid_gpu_node=${gpu_node}"
 fi
 
-# Keep container writes to these host-global proc files and /dev/kmsg from
-# affecting the VPS.
- for p in /proc/sysrq-trigger /proc/sys/kernel/modprobe /proc/sys/kernel/core_pattern /proc/sys/kernel/hotplug /dev/kmsg; do
-  if [ -e "$p" ]; then
-   $BB mount --bind /dev/null "$p" >/dev/null 2>&1 || true
-  fi
- done
+# Android's kernel log writes must not reach the host's. Host-global /proc files
+# are shielded in init.rc (see assemble): init mounts a new /proc over this one.
+$BB mount --bind /dev/null /dev/kmsg >/dev/null 2>&1 || true
 
 # Magisk root is opt-in. The image ships an inert layer; only ROOT_DEVICE=1
 # installs the active init hooks and /sbin binaries. ROOT_DEVICE=0 with

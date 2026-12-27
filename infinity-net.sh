@@ -49,6 +49,9 @@ fi
 # AOSP value for an 8 GiB device) with a sticky DeviceConfig override that
 # ignores server updates and survives reboots.
 /system/bin/device_config override activity_manager max_cached_processes 32 >/dev/null 2>&1 || true
+# Android drops ADB keys that have not connected for 7 days and deletes adb_keys
+# with the last one, which would lock out the viewer. 0 keeps keys forever.
+/system/bin/settings put global adb_allowed_connection_time 0 >/dev/null 2>&1 || true
 # Default new data volumes to 3-button navigation and reduced UI effects once,
 # preserving later user changes.
 nav_marker=/data/misc/infinity-nav-initialized

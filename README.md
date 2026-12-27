@@ -27,19 +27,57 @@ attestation. The bootloader state is reported honestly as unlocked/unverified (`
   ```bash
   sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
   ```
-- About 4 GiB RAM for vanilla or 8 GiB for GApps and 2 CPUs. Override with `CPUS=`, `MEMORY=`;
+- About 4 GiB RAM for vanilla or 8 GiB for GApps and 3 CPUs. Override with `CPUS=`, `MEMORY=`;
   the process limit is 4096 because GApps needs more than 2000 processes/threads.
 - ADB public key (`~/.android/adbkey.pub`); the helper mounts it read-only and the container
-  copies it into `/data/misc/adb/adb_keys`. Without a key, ADB still listens on the published
-  loopback port but requires device-side authorization.
+  copies it into `/data/misc/adb/adb_keys`. The file may list several keys, one per line. Any
+  other client must be approved on the device screen. Starting the container with a key file
+  replaces the whole list, so add a client's key to the file to keep it.
 - **Do not publish ADB on a public interface.**
 
-The kernel must expose `/dev/binderfs` support. Other kernel modules used by Android networking
-(`xt_*`, `iptable_*`, `dm_verity`, `erofs`) should be available; the tested VPS has them.
+The kernel must expose `/dev/binderfs` support. Android's `netd` also needs the legacy iptables
+modules; without them it restarts forever and Android never finishes booting. Load them at every
+host boot, together with binder:
+
+```bash
+printf '%s\n' binder_linux ip{,6}table_{filter,mangle,nat,raw} ip{,6}t_REJECT \
+  xt_{addrtype,bpf,comment,connmark,conntrack,limit,mark,NFLOG,owner,policy,quota,state,tcpudp,TCPMSS,u32} |
+  sudo tee /etc/modules-load.d/infinity-x.conf
+echo 'options binder_linux devices=binder,hwbinder,vndbinder' | sudo tee /etc/modprobe.d/infinity-x.conf
+sudo systemctl restart systemd-modules-load
+```
+
+The Compose stack below does this module setup itself.
+
 The container entrypoint creates its own binderfs, loop-device nodes and `device-mapper` node, so
 it does not need host Redroid devices or mounts.
 
 ## Run
+
+### Compose: Android, browser viewer and password proxy
+
+Needs only Docker with Compose 2.23.1 or newer on the ARM64 host:
+
+```bash
+cd deploy
+docker compose up -d
+docker compose exec caddy cat /run/secrets/basic_auth_password   # user: admin
+```
+
+Open `http://127.0.0.1:8000` on the host, or tunnel it with
+`ssh -N -L 8000:127.0.0.1:8000 user@host`. For public access, put an HTTPS reverse proxy in front
+of that port.
+
+Two one-shot services prepare everything and are safe to repeat:
+
+- `host-setup` loads the kernel modules with the host's `modprobe` and writes
+  `/etc/modules-load.d/infinity-x.conf` and `/etc/modprobe.d/infinity-x.conf` if they do not exist,
+  so the modules return after a reboot. It is privileged, like the Android container.
+- `init` creates the ADB key (`deploy/adb/`) and a random web password (`deploy/secrets/`) if they
+  do not exist, and authorizes every `deploy/adb/*.pub` in Android. To allow your own computer,
+  copy its `~/.android/adbkey.pub` to `deploy/adb/laptop.pub` and run `docker compose up -d` again.
+
+### Single container
 
 ```bash
 # From the project directory, on the ARM64 host (or copy the scripts/images there):
@@ -48,7 +86,8 @@ ADB_PUBLIC_KEY=$PWD/adbkey.pub ./run vanilla
 # or: ADB_PUBLIC_KEY=$PWD/adbkey.pub ./run gapps
 ```
 
-`run` starts a container named `infinity-x-17-vanilla` or `infinity-x-17-gapps`, publishes
+`run` uses a locally built image, or pulls the published one when there is none (`IMAGE=`
+selects another). It starts a container named `infinity-x-17-vanilla` or `infinity-x-17-gapps`, publishes
 ADB only on `127.0.0.1:5556` / `127.0.0.1:5557`, and uses the persistent volume
 `infinity-x-17-<flavor>-data`.
 
@@ -71,6 +110,7 @@ Container environment variables (`INFINITY_*`; legacy `REDROID_*` names still wo
 | `INFINITY_WIDTH` / `INFINITY_HEIGHT` | `1080` / `2410` | Pixel 11 Pro default render mode |
 | `INFINITY_DPI` | `420` | Display density |
 | `INFINITY_FPS` | `30` | Refresh rate; 30 avoids SwiftShader frame drops on CPU |
+| `INFINITY_RENDER_THREADS` | `2` | Software-render workers per app. Keep it below the CPU limit so the UI stays responsive |
 | `ROOT_DEVICE` | `0` | `1` activates the bundled latest container-compatible Magisk root layer (v31.1 at build time); `0` leaves root disabled |
 | `ROOT_CLEAN` | `0` | with `ROOT_DEVICE=0`: remove persistent Magisk state and uninstall the manager package |
 
@@ -82,7 +122,7 @@ To run without the helper:
 ```bash
 docker run -d --name infinity-x-17-gapps --restart unless-stopped \
   --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 --log-opt compress=true \
-  --privileged --cpus 2 --memory 8g --pids-limit 4096 \
+  --privileged --cpu-period 20000 --cpu-quota 60000 --memory 8g --pids-limit 4096 \
   -p 127.0.0.1:5557:5555 -v infinity-x-17-gapps-data:/data \
   -v /dev/null:/dev/kmsg \
   -v "$HOME/.android/adbkey.pub:/adb_keys.pub:ro" \
@@ -94,8 +134,9 @@ docker run -d --name infinity-x-17-gapps --restart unless-stopped \
 `.github/workflows/build-images.yml` builds both ARM64 images on GitHub's `ubuntu-24.04-arm`
 runner (pushes to `main` and manual dispatch) and pushes `:17-vanilla`/`:17-gapps` plus
 short-commit tags `:17-<flavor>-<sha>` using `GITHUB_TOKEN`. The workflow frees runner disk
-space, installs `busybox-static patchelf zstd e2fsprogs cpio unzip openjdk-17-jre-headless curl
-xz-utils`, and runs the two variants as a parallel matrix. `INFINITY_QEMU_TOOLS=0` skips the
+space, installs the build dependencies, and runs the two variants as a parallel matrix. Each
+image is booted on a fresh volume, checked and restarted by `boot-test` before it is published.
+Pull requests do the same without publishing. `INFINITY_QEMU_TOOLS=0` skips the
 QEMU tools download; the image is exported on the host with loop/overlayfs, not QEMU.
 The repository must remain public for free standard ARM64 GitHub-hosted runners.
 
@@ -103,19 +144,30 @@ The repository must remain public for free standard ARM64 GitHub-hosted runners.
 
 The live VPS (`luxcyberverse`) deploys the GApps-only stack in the Dokploy Compose app
 `Android` (`hobby-android-ckrxkx`) at
-`/etc/dokploy/compose/hobby-android-ckrxkx/code/docker-compose.yml` (copy in
-`deploy/docker-compose.yml`):
+`/etc/dokploy/compose/hobby-android-ckrxkx/code/docker-compose.yml`. It is
+`deploy/docker-compose.yml` plus `deploy/docker-compose.dokploy.yml`, which holds only the
+Dokploy network, labels, domain and root setting. Dokploy takes one file; merge them with the
+command below. Keep `-p`: the output contains the volume name, and a different project name
+starts Android on a new, empty volume.
+
+```bash
+docker compose -p hobby-android-ckrxkx \
+  -f deploy/docker-compose.yml -f deploy/docker-compose.dokploy.yml \
+  config --no-interpolate --no-path-resolution
+```
+
+Services:
 
 - `infinity-gapps` (`infinity-x-17-gapps`) — `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps`,
-  `pull_policy: always`, 2 CPUs / 8 GiB / 4096 pids, loopback ADB `127.0.0.1:5557:5555`,
+  `pull_policy: always`, 3 CPUs / 8 GiB / 4096 pids, loopback ADB `127.0.0.1:5557:5555`,
   healthcheck `sys.boot_completed=1`
 - `ws-scrcpy` — viewer for the GApps device (`ADB_CONNECT=infinity-gapps:5555`), digest-pinned
   `ws-scrcpy-plus:0.9.0`, 0.5 CPU / 256 MiB, no-new-privileges, cap-drop ALL
 - `caddy` (`infinity-caddy`) — basic-auth proxy for `https://android.luxcyberverse.dpdns.org`,
   digest-pinned `caddy:2-alpine`, 0.25 CPU / 128 MiB, HSTS/nosniff/frame headers, request body
-  limit, server header hidden, admin API off. The Basic Auth password is a Compose secret
-  from `./secrets/basic_auth_password` (0600, git-ignored), never an environment variable:
-  create it on the host before first deploy (see `docs/production-checklist.md`).
+  limit, server header hidden, admin API off. The Basic Auth password comes from
+  `./secrets/basic_auth_password` (0600, git-ignored), never an environment variable; `init`
+  generates it when missing.
 
 Networks are split: `adbnet` carries Android ↔ viewer only; `webnet` carries viewer ↔ Caddy;
 Caddy joins `dokploy-network` for Traefik. Caddy therefore cannot reach Android ADB.
@@ -176,6 +228,7 @@ recorded GSI digest matches.
   - `device_config override activity_manager max_cached_processes 32` (Android sees the host's
     RAM rather than the cgroup limit; the Android 17 default of 1024 cached processes could grow
     until the container is OOM-killed)
+  - `adb_allowed_connection_time=0`: Android otherwise forgets ADB keys unused for 7 days
   - On a fresh data volume: 3-button navigation, animation scales `0.0`, window blurs disabled,
     lock screen disabled, display kept awake (`screen_off_timeout` max), Lineage Trust SELinux
     warning cleared (marker `/data/misc/infinity-nav-initialized` and
@@ -253,15 +306,18 @@ recorded GSI digest matches.
   `patch-profile.sh` for a consistent Pixel 11 Pro / `grizzly` / Android 17 build profile
   (`CP4A.261205.008.B2`, incremental `16937301`, SPL `2026-12-05`, partition dates, UUID,
   `sdk_full=37.2`, `ro.board.api_level=202604`, `ro.vendor.build.svn=18`,
-  `ro.odm.build.media_performance_class=37`, `ro.build.ab_update=false`).
+  `ro.build.ab_update=false`). It declares no media performance class: rendering is in software.
 - Removes `phh-device-props.sh` from `vndk.rc` so `ro.product.system.*` keeps the stock generic
   system identity (`generic` / `generic_system_google` / `Generic System`), and patches
   `phh-on-boot.sh` so it no longer overwrites `ro.build.user`/`ro.build.host` with wrong values.
   It also stops re-asserting a fake locked/verified boot and reports the real state
   (`ro.boot.verifiedbootstate=orange`, `vbmeta.device_state=unlocked`, `flash.locked=0`,
   `veritymode=disabled`); `ro.appcompat_override.*` and `ro.boot.realme.lockstate` are removed.
-- Marks unsupported virtual hardware features unavailable (fingerprint, face, camera, camera.any,
-  accelerometer, compass) and enables authenticated ADB on TCP 5555 (published only on loopback).
+- Marks unsupported virtual hardware features unavailable (fingerprint, face, camera, camera.any)
+  and enables authenticated ADB on TCP 5555 (published only on loopback). The GSI's `adbd` accepts
+  every client regardless of `ro.adb.secure`; `patch-adbd.py` turns the key check back on.
+- Lets Android compile its boot image and `system_server` on the first boot, which therefore takes
+  longer. The device never sleeps, so `infinity-dexopt` runs the app optimization job daily.
 
 ## Verification
 
@@ -276,7 +332,7 @@ ANDROID_SERIAL=100.111.110.89:5557 ./verify-adb gapps --adb-only   # workstation
 
  It checks ADB authorization and boot; Pixel 11 Pro profile props (`android-build`,
  `331444dd6efc`, generic system identity, description, partition fingerprints, `sdk_full`,
- `ro.vendor.build.svn`, `ro.odm.build.media_performance_class`, `api_level`, `ab_update`,
+ `ro.vendor.build.svn`, `api_level`, `ab_update`,
  honest unlocked boot state `orange`/`unlocked`/`flash.locked=0`/`veritymode=disabled`); SDK 37;
  `ro.debuggable=0`; C2 poolmask and 30 Hz; SurfaceFlinger and zygote; display size/density/active
  mode; 3-button nav; animation scales, blurs, lock screen, trust warnings;
@@ -285,7 +341,7 @@ ANDROID_SERIAL=100.111.110.89:5557 ./verify-adb gapps --adb-only   # workstation
  verifier settings and Safe Browsing db; provisioning settings, `max_cached_processes=32` and
  `/data/misc` markers (`infinity-nav-initialized`, `infinity-secure-windows-v1`,
  `infinity-apps-lean-v4`, `infinity-trust-warnings-v1`, `infinity-ui-defaults-v1`); policy rule
- 30000 and IPv4/DNS ping; `CpuTracker` CPU; Play Store cold launch to foreground; crash buffer
+ 30000, internet TCP and DNS; ADB authentication; compiled boot image; virtual sensors; `CpuTracker` CPU; Play Store cold launch to foreground; crash buffer
  zero; launcher foreground and PNG screenshot; Magisk root state (`EXPECT_ROOT=0` default asserts
  root inactive: status `enabled=0`/`provider=none`, `/sbin/magisk` and `/system/bin/su` absent, no
  pending cleanup marker, while a manager left from a previous root volume is allowed; `EXPECT_ROOT=1`
@@ -331,10 +387,11 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
   Play Protect scanning is available through GMS/Play Store after sign-in; an actual malicious
   app scan is not part of verification. "Uncertified device" prompts can be resolved with
   Google's uncertified-device registration (`google.com/android/uncertified`, using the
-  device's `settings get secure android_id`), which affects install eligibility only. The
+  Google Services Framework ID, not `settings get secure android_id`), which affects install
+  eligibility only. The
   Pixel model/fingerprint is a compatibility test profile only.
 - Sensors are virtual: `sensors/` builds an AIDL sensors HAL (accelerometer, gyroscope,
-  magnetometer, barometer, light, proximity, ambient temperature, step counter/detector,
+  magnetometer, barometer, light, proximity, step counter/detector,
   significant motion). There is no hardware behind it, so values are static: the device looks
   motionless and the step counter stays at 0. Nothing simulates walking; apps that need real
   steps must get them from a real source.
@@ -371,10 +428,14 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
 - `prepare`, `prepare-root`, `assemble`, `package`, `variant`, `patch-runtime.py`,
   `patch-services.py`, `patch-profile.sh`, `infinity-c2.sh`, `docker-init.sh`,
   `infinity-net.sh`, `run`, `verify-adb`: build and run scripts.
+- `patch-adbd.py`, `infinity-dexopt.sh`: ADB key check, daily app optimization.
+- `boot-test`: boots a built image on a fresh volume and verifies it; CI's publish gate.
+- `gralloc/`: redroid's graphics buffer library with YUV locking, needed for video playback.
 - `root/magisk/`: container/direct-system Magisk setup, manager installer and init addon
   (activated only when `ROOT_DEVICE=1`).
 - `guest-init`, `export-init`, `probe`: isolated QEMU probe/legacy export helpers for development.
-- `deploy/docker-compose.yml`: Dokploy stack reference (GApps + ws-scrcpy + Caddy).
+- `deploy/docker-compose.yml`: standalone stack (GApps + ws-scrcpy + Caddy).
+- `deploy/docker-compose.dokploy.yml`: Dokploy/Traefik override for the live VPS.
 - `docs/root-cause-and-fixes.md`, `docs/verification.txt`, `docs/production-checklist.md`.
 - `artifacts/`: ignored build outputs and logs; not committed.
 

@@ -49,7 +49,6 @@ class Sensors : public BnSensors, public ISensorsEventCallback {
           mHasWakeLock(false) {
         AddSensor<AccelSensor>();
         AddSensor<GyroSensor>();
-        AddSensor<AmbientTempSensor>();
         AddSensor<PressureSensor>();
         AddSensor<MagnetometerSensor>();
         AddSensor<LightSensor>();

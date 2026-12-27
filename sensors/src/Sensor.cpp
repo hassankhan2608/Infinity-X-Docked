@@ -43,7 +43,7 @@ Sensor::~Sensor() {
     mStopThread = true;
     mIsEnabled = false;
     mWaitCV.notify_all();
-    lock.release();
+    lock.unlock();
     mRunThread.join();
 }
 
@@ -58,6 +58,7 @@ void Sensor::batch(int64_t samplingPeriodNs) {
         samplingPeriodNs = mSensorInfo.maxDelayUs * 1000LL;
     }
 
+    std::lock_guard<std::mutex> lock(mRunMutex);
     if (mSamplingPeriodNs != samplingPeriodNs) {
         mSamplingPeriodNs = samplingPeriodNs;
         // Wake up the 'run' thread to check if a new event should be generated now
@@ -66,9 +67,11 @@ void Sensor::batch(int64_t samplingPeriodNs) {
 }
 
 void Sensor::activate(bool enable) {
+    std::lock_guard<std::mutex> lock(mRunMutex);
     if (mIsEnabled != enable) {
-        std::unique_lock<std::mutex> lock(mRunMutex);
         mIsEnabled = enable;
+        // Report the first sample at once instead of one period after the last client left.
+        mLastSampleTimeNs = 0;
         mWaitCV.notify_all();
     }
 }
@@ -121,7 +124,9 @@ void Sensor::run() {
             int64_t nextSampleTime = mLastSampleTimeNs + period;
 
             if (now >= nextSampleTime) {
-                mLastSampleTimeNs = now;
+                // Keep the requested rate when a wakeup is late; restart the
+                // schedule after a gap of a period or more.
+                mLastSampleTimeNs = now - nextSampleTime < period ? nextSampleTime : now;
                 nextSampleTime = mLastSampleTimeNs + period;
                 std::vector<Event> events = readEvents();
                 if (!events.empty()) {
@@ -230,7 +235,7 @@ void AccelSensor::readEventPayload(EventPayload& payload) {
     EventPayload::Vec3 vec3 = {
             .x = 0,
             .y = 0,
-            .z = 9.8,
+            .z = 9.80665f,
             .status = SensorStatus::ACCURACY_HIGH,
     };
     payload.set<EventPayload::Tag::vec3>(vec3);
@@ -280,9 +285,10 @@ MagnetometerSensor::MagnetometerSensor(int32_t sensorHandle, ISensorsEventCallba
 
 void MagnetometerSensor::readEventPayload(EventPayload& payload) {
     EventPayload::Vec3 vec3 = {
-            .x = 100.0,
-            .y = 0,
-            .z = 50.0,
+            // Earth's field (47 uT) for a device lying flat, facing north.
+            .x = 0,
+            .y = 34.0,
+            .z = -33.0,
             .status = SensorStatus::ACCURACY_HIGH,
     };
     payload.set<EventPayload::Tag::vec3>(vec3);
@@ -319,8 +325,8 @@ ProximitySensor::ProximitySensor(int32_t sensorHandle, ISensorsEventCallback* ca
     mSensorInfo.version = 1;
     mSensorInfo.type = SensorType::PROXIMITY;
     mSensorInfo.typeAsString = "";
-    mSensorInfo.maxRange = 5.0f;
-    mSensorInfo.resolution = 1.0f;
+    mSensorInfo.maxRange = 5.0f;  // binary near/far sensor
+    mSensorInfo.resolution = 5.0f;
     mSensorInfo.power = 0.012f;           // mA
     mSensorInfo.minDelayUs = 200 * 1000;  // microseconds
     mSensorInfo.maxDelayUs = kDefaultMaxDelayUs;
@@ -332,7 +338,8 @@ ProximitySensor::ProximitySensor(int32_t sensorHandle, ISensorsEventCallback* ca
 };
 
 void ProximitySensor::readEventPayload(EventPayload& payload) {
-    payload.set<EventPayload::Tag::scalar>(2.5f);
+    // Far. Android treats anything below maxRange as near and blanks the screen in calls.
+    payload.set<EventPayload::Tag::scalar>(5.0f);
 }
 
 GyroSensor::GyroSensor(int32_t sensorHandle, ISensorsEventCallback* callback) : Sensor(callback) {
