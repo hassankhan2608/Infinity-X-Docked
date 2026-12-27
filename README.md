@@ -146,10 +146,13 @@ The live VPS (`luxcyberverse`) deploys the GApps-only stack in the Dokploy Compo
 `Android` (`hobby-android-ckrxkx`) at
 `/etc/dokploy/compose/hobby-android-ckrxkx/code/docker-compose.yml`. It is
 `deploy/docker-compose.yml` plus `deploy/docker-compose.dokploy.yml`, which holds only the
-Dokploy network, labels and domain. Dokploy takes one file; merge them with:
+Dokploy network, labels, domain and root setting. Dokploy takes one file; merge them with the
+command below. Keep `-p`: the output contains the volume name, and a different project name
+starts Android on a new, empty volume.
 
 ```bash
-docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dokploy.yml \
+docker compose -p hobby-android-ckrxkx \
+  -f deploy/docker-compose.yml -f deploy/docker-compose.dokploy.yml \
   config --no-interpolate --no-path-resolution
 ```
 

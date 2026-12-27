@@ -1,5 +1,5 @@
 # Dokploy/Traefik settings of the luxcyberverse VPS, on top of docker-compose.yml:
-#   docker compose -f docker-compose.yml -f docker-compose.dokploy.yml up -d
+#   docker compose -p hobby-android-ckrxkx -f docker-compose.yml -f docker-compose.dokploy.yml up -d
 
 x-dokploy: &dokploy
   dokploy.organization.id: 1s4omkJEhxVGQC6edVO_j
@@ -12,6 +12,8 @@ x-dokploy: &dokploy
 
 services:
   infinity-gapps:
+    environment:
+      ROOT_DEVICE: "${ROOT_DEVICE:-1}"
     labels:
       <<: *dokploy
       dokploy.service: infinity-gapps
