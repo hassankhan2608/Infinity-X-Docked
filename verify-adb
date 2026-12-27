@@ -366,6 +366,7 @@ fi
 check_eq "global device_provisioned" 1 "$(setting global device_provisioned)"
 check_eq "secure user_setup_complete" 1 "$(setting secure user_setup_complete)"
 check_eq "activity_manager max_cached_processes" 32 "$(device shell /system/bin/device_config get activity_manager max_cached_processes | tr -d '\r')"
+check_eq "ADB keys never expire" 0 "$(setting global adb_allowed_connection_time)"
 if (( host_checks )); then
   for marker in /data/misc/infinity-nav-initialized \
                 /data/misc/infinity-secure-windows-v1 \

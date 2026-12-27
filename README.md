@@ -225,6 +225,7 @@ recorded GSI digest matches.
   - `device_config override activity_manager max_cached_processes 32` (Android sees the host's
     RAM rather than the cgroup limit; the Android 17 default of 1024 cached processes could grow
     until the container is OOM-killed)
+  - `adb_allowed_connection_time=0`: Android otherwise forgets ADB keys unused for 7 days
   - On a fresh data volume: 3-button navigation, animation scales `0.0`, window blurs disabled,
     lock screen disabled, display kept awake (`screen_off_timeout` max), Lineage Trust SELinux
     warning cleared (marker `/data/misc/infinity-nav-initialized` and
