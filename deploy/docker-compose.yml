@@ -1,11 +1,88 @@
-x-logging: &default-logging
+# Android (GApps) + browser viewer + password proxy for any ARM64 Linux host.
+#   docker compose up -d
+# The first run loads the kernel modules and creates ./adb and ./secrets.
+# Dokploy/Traefik settings live in docker-compose.dokploy.yml.
+
+x-logging: &logging
   driver: json-file
   options:
     max-size: "10m"
     max-file: "3"
     compress: "true"
 
+x-hardened: &hardened
+  restart: unless-stopped
+  logging: *logging
+  pids_limit: 256
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-viewer-image: &viewer-image
+  image: ghcr.io/edoardopauletto/ws-scrcpy-plus:0.9.0@sha256:a6f892ac3447929c1fc6192120d8b795951e746605c5812a8345d8a99c922472
+  platform: linux/arm64
+
 services:
+  # One-shot: load the host's kernel modules and keep them loaded after a reboot.
+  # Runs the host's own modprobe; writes two files in /etc unless they exist.
+  host-setup:
+    <<: *viewer-image
+    privileged: true
+    pid: host
+    network_mode: none
+    logging: *logging
+    entrypoint: ["nsenter", "--target", "1", "--mount", "--", "/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        load=/etc/modules-load.d/infinity-x.conf
+        options=/etc/modprobe.d/infinity-x.conf
+        modules="binder_linux
+          iptable_filter iptable_mangle iptable_nat iptable_raw ipt_REJECT
+          ip6table_filter ip6table_mangle ip6table_nat ip6table_raw ip6t_REJECT
+          xt_bpf xt_comment xt_connmark xt_conntrack xt_limit xt_mark xt_NFLOG
+          xt_owner xt_policy xt_quota xt_state xt_tcpudp xt_TCPMSS xt_u32"
+        mkdir -p /etc/modules-load.d /etc/modprobe.d
+        [ -e "$$options" ] || echo 'options binder_linux devices=binder,hwbinder,vndbinder' > "$$options"
+        for module in $$modules; do
+          modprobe "$$module" && continue
+          if [ "$$module" = binder_linux ]; then
+            echo "host-setup: this kernel has no binder_linux module; Android cannot run" >&2
+            exit 1
+          fi
+          echo "host-setup: $$module is missing; Android networking may fail" >&2
+        done
+        [ -e "$$load" ] || printf '%s\n' $$modules > "$$load"
+
+  # One-shot: create the ADB key and web password if missing, then authorize
+  # every ./adb/*.pub key in Android.
+  init:
+    <<: *viewer-image
+    network_mode: none
+    logging: *logging
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        password=/secrets/basic_auth_password
+        [ -s /adb/adbkey ] || adb keygen /adb/adbkey
+        [ -s /adb/adbkey.pub ] || adb pubkey /adb/adbkey > /adb/adbkey.pub
+        [ -s "$$password" ] ||
+          node -p 'crypto.randomBytes(24).toString("base64url")' > "$$password"
+        # The viewer and proxy run as root without capabilities: root must own these.
+        chown -R 0:0 /adb /secrets
+        chmod 600 /adb/adbkey "$$password"
+        mkdir -p /data/misc/adb
+        awk 1 /adb/*.pub > /data/misc/adb/adb_keys
+        chown 1000:2000 /data/misc/adb /data/misc/adb/adb_keys
+        chmod 2750 /data/misc/adb
+        chmod 640 /data/misc/adb/adb_keys
+    volumes:
+      - ./adb:/adb
+      - ./secrets:/secrets
+      - infinity_gapps_data:/data
+
   infinity-gapps:
     image: ghcr.io/hassankhan2608/infinity-x-docked:17-gapps
     platform: linux/arm64
@@ -19,7 +96,12 @@ services:
     cpu_quota: 60000
     mem_limit: 8g
     pids_limit: 4096
-    logging: *default-logging
+    logging: *logging
+    depends_on:
+      host-setup:
+        condition: service_completed_successfully
+      init:
+        condition: service_completed_successfully
     environment:
       INFINITY_GPU_MODE: guest
       INFINITY_WIDTH: "1080"
@@ -38,35 +120,18 @@ services:
       start_period: 600s
     volumes:
       - infinity_gapps_data:/data
-      - ./adb/adbkey.pub:/adb_keys.pub:ro
       - /dev/null:/dev/kmsg
     ports:
       - "127.0.0.1:5557:5555"
     networks:
       - adbnet
-    labels:
-      - dokploy.organization.id=1s4omkJEhxVGQC6edVO_j
-      - dokploy.project.id=bsjWmqZ9Qlju8NNqtGus-
-      - dokploy.project=Hobby
-      - dokploy.environment.id=ZsXElXaAKbuV4OPxbyhWD
-      - dokploy.environment=production
-      - dokploy.application.id=YkY-ptwyassCBgAZX7x3W
-      - dokploy.application=Android
-      - dokploy.service=infinity-gapps
+
   ws-scrcpy:
-    image: ghcr.io/edoardopauletto/ws-scrcpy-plus:0.9.0@sha256:a6f892ac3447929c1fc6192120d8b795951e746605c5812a8345d8a99c922472
-    platform: linux/arm64
+    <<: [*viewer-image, *hardened]
     container_name: ws-scrcpy
     init: true
-    restart: unless-stopped
     cpus: 0.5
     mem_limit: 256m
-    pids_limit: 256
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    logging: *default-logging
     depends_on:
       infinity-gapps:
         condition: service_started
@@ -80,131 +145,89 @@ services:
       retries: 3
       start_period: 30s
     volumes:
-      - ./adb/adbkey:/root/.android/adbkey:ro
-      - ./adb/adbkey.pub:/root/.android/adbkey.pub:ro
+      - ./adb:/root/.android:ro
     networks:
       - adbnet
       - webnet
-    labels:
-      - dokploy.organization.id=1s4omkJEhxVGQC6edVO_j
-      - dokploy.project.id=bsjWmqZ9Qlju8NNqtGus-
-      - dokploy.project=Hobby
-      - dokploy.environment.id=ZsXElXaAKbuV4OPxbyhWD
-      - dokploy.environment=production
-      - dokploy.application.id=YkY-ptwyassCBgAZX7x3W
-      - dokploy.application=Android
-      - dokploy.service=ws-scrcpy
+
   caddy:
+    <<: *hardened
     image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     container_name: infinity-caddy
-    restart: unless-stopped
     cpus: 0.25
     mem_limit: 128m
-    pids_limit: 256
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    tmpfs:
-      - /tmp
-    secrets:
-      - basic_auth_password
-    logging: *default-logging
     depends_on:
       ws-scrcpy:
         condition: service_healthy
-    entrypoint:
-      - /bin/sh
-      - -c
+    entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -eu
-        HASH=$$(caddy hash-password --plaintext "$$(cat /run/secrets/basic_auth_password)")
-        cat >/tmp/Caddyfile <<EOF
-        {
-          admin off
-        }
-        :8080 {
-          route {
-            header {
-              -Server
-              -Via
-              -X-Powered-By
-              Strict-Transport-Security "max-age=31536000"
-              X-Content-Type-Options "nosniff"
-              Referrer-Policy "no-referrer"
-              X-Frame-Options "DENY"
-              Permissions-Policy "camera=(), microphone=(), geolocation=()"
-              Cross-Origin-Opener-Policy "same-origin"
-            }
-            request_body {
-              max_size 1MB
-            }
-            basic_auth {
-              admin $$HASH
-            }
-            reverse_proxy ws-scrcpy:8000 {
-              header_down -X-Powered-By
-              header_down -Via
-              header_down -Server
-            }
-          }
-          handle_errors {
-            header {
-              -Server
-              Strict-Transport-Security "max-age=31536000"
-              X-Content-Type-Options "nosniff"
-              Referrer-Policy "no-referrer"
-              X-Frame-Options "DENY"
-              Permissions-Policy "camera=(), microphone=(), geolocation=()"
-              Cross-Origin-Opener-Policy "same-origin"
-            }
-            respond "{err.status_code} {err.status_text}" {err.status_code}
-          }
-        }
-        EOF
-        exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+        ADMIN_HASH=$$(caddy hash-password --plaintext "$$(cat /run/secrets/basic_auth_password)")
+        export ADMIN_HASH
+        exec caddy run --config /etc/caddy/Caddyfile
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
     healthcheck:
       test: ["CMD-SHELL", 'wget -S -O /dev/null http://127.0.0.1:8080/ 2>&1 | grep -qE "HTTP/1\.[01] (200|401)"']
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 15s
+    volumes:
+      - ./secrets:/run/secrets:ro
     ports:
       - "127.0.0.1:8000:8080"
     networks:
       - webnet
-      - dokploy-network
-    labels:
-      - traefik.docker.network=dokploy-network
-      - traefik.http.routers.hobby-android-ckrxkx-14-web.rule=Host(`android.luxcyberverse.dpdns.org`)
-      - traefik.http.routers.hobby-android-ckrxkx-14-web.entrypoints=web
-      - traefik.http.services.hobby-android-ckrxkx-14-web.loadbalancer.server.port=8080
-      - traefik.http.routers.hobby-android-ckrxkx-14-web.service=hobby-android-ckrxkx-14-web
-      - traefik.http.routers.hobby-android-ckrxkx-14-web.middlewares=redirect-to-https@file
-      - traefik.http.routers.hobby-android-ckrxkx-14-websecure.rule=Host(`android.luxcyberverse.dpdns.org`)
-      - traefik.http.routers.hobby-android-ckrxkx-14-websecure.entrypoints=websecure
-      - traefik.http.services.hobby-android-ckrxkx-14-websecure.loadbalancer.server.port=8080
-      - traefik.http.routers.hobby-android-ckrxkx-14-websecure.service=hobby-android-ckrxkx-14-websecure
-      - traefik.http.routers.hobby-android-ckrxkx-14-websecure.tls.certresolver=letsencrypt
-      - traefik.enable=true
-      - dokploy.organization.id=1s4omkJEhxVGQC6edVO_j
-      - dokploy.project.id=bsjWmqZ9Qlju8NNqtGus-
-      - dokploy.project=Hobby
-      - dokploy.environment.id=ZsXElXaAKbuV4OPxbyhWD
-      - dokploy.environment=production
-      - dokploy.application.id=YkY-ptwyassCBgAZX7x3W
-      - dokploy.application=Android
-      - dokploy.service=caddy
-secrets:
-  basic_auth_password:
-    file: ./secrets/basic_auth_password
+
+configs:
+  caddyfile:
+    content: |
+      {
+        admin off
+      }
+
+      (security_headers) {
+        header {
+          -Server
+          -Via
+          -X-Powered-By
+          Strict-Transport-Security "max-age=31536000"
+          X-Content-Type-Options "nosniff"
+          Referrer-Policy "no-referrer"
+          X-Frame-Options "DENY"
+          Permissions-Policy "camera=(), microphone=(), geolocation=()"
+          Cross-Origin-Opener-Policy "same-origin"
+        }
+      }
+
+      :8080 {
+        route {
+          import security_headers
+          request_body {
+            max_size 1MB
+          }
+          basic_auth {
+            admin {$$ADMIN_HASH}
+          }
+          reverse_proxy ws-scrcpy:8000 {
+            header_down -X-Powered-By
+            header_down -Via
+            header_down -Server
+          }
+        }
+        handle_errors {
+          import security_headers
+          respond "{err.status_code} {err.status_text}" {err.status_code}
+        }
+      }
+
 volumes:
-  infinity_gapps_data: null
+  infinity_gapps_data:
+
 networks:
+  # Android and viewer only: the proxy cannot reach ADB.
   adbnet:
-    driver: bridge
   webnet:
-    driver: bridge
-  dokploy-network:
-    external: true

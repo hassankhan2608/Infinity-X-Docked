@@ -54,6 +54,7 @@ jobs:
             infinity-c2.sh guest-init export-init root/magisk/*.sh
           python3 -m py_compile patch-*.py
           docker compose -f deploy/docker-compose.yml config -q
+          docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dokploy.yml config -q
   build:
     needs: lint
     name: Build ${{ matrix.flavor }}

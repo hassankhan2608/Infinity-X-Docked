@@ -46,10 +46,37 @@ echo 'options binder_linux devices=binder,hwbinder,vndbinder' | sudo tee /etc/mo
 sudo systemctl restart systemd-modules-load
 ```
 
+The Compose stack below does this module setup itself.
+
 The container entrypoint creates its own binderfs, loop-device nodes and `device-mapper` node, so
 it does not need host Redroid devices or mounts.
 
 ## Run
+
+### Compose: Android, browser viewer and password proxy
+
+Needs only Docker with Compose 2.23.1 or newer on the ARM64 host:
+
+```bash
+cd deploy
+docker compose up -d
+docker compose exec caddy cat /run/secrets/basic_auth_password   # user: admin
+```
+
+Open `http://127.0.0.1:8000` on the host, or tunnel it with
+`ssh -N -L 8000:127.0.0.1:8000 user@host`. For public access, put an HTTPS reverse proxy in front
+of that port.
+
+Two one-shot services prepare everything and are safe to repeat:
+
+- `host-setup` loads the kernel modules with the host's `modprobe` and writes
+  `/etc/modules-load.d/infinity-x.conf` and `/etc/modprobe.d/infinity-x.conf` if they do not exist,
+  so the modules return after a reboot. It is privileged, like the Android container.
+- `init` creates the ADB key (`deploy/adb/`) and a random web password (`deploy/secrets/`) if they
+  do not exist, and authorizes every `deploy/adb/*.pub` in Android. To allow your own computer,
+  copy its `~/.android/adbkey.pub` to `deploy/adb/laptop.pub` and run `docker compose up -d` again.
+
+### Single container
 
 ```bash
 # From the project directory, on the ARM64 host (or copy the scripts/images there):
@@ -116,8 +143,16 @@ The repository must remain public for free standard ARM64 GitHub-hosted runners.
 
 The live VPS (`luxcyberverse`) deploys the GApps-only stack in the Dokploy Compose app
 `Android` (`hobby-android-ckrxkx`) at
-`/etc/dokploy/compose/hobby-android-ckrxkx/code/docker-compose.yml` (copy in
-`deploy/docker-compose.yml`):
+`/etc/dokploy/compose/hobby-android-ckrxkx/code/docker-compose.yml`. It is
+`deploy/docker-compose.yml` plus `deploy/docker-compose.dokploy.yml`, which holds only the
+Dokploy network, labels and domain. Dokploy takes one file; merge them with:
+
+```bash
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dokploy.yml \
+  config --no-interpolate --no-path-resolution
+```
+
+Services:
 
 - `infinity-gapps` (`infinity-x-17-gapps`) — `ghcr.io/hassankhan2608/infinity-x-docked:17-gapps`,
   `pull_policy: always`, 3 CPUs / 8 GiB / 4096 pids, loopback ADB `127.0.0.1:5557:5555`,
@@ -126,9 +161,9 @@ The live VPS (`luxcyberverse`) deploys the GApps-only stack in the Dokploy Compo
   `ws-scrcpy-plus:0.9.0`, 0.5 CPU / 256 MiB, no-new-privileges, cap-drop ALL
 - `caddy` (`infinity-caddy`) — basic-auth proxy for `https://android.luxcyberverse.dpdns.org`,
   digest-pinned `caddy:2-alpine`, 0.25 CPU / 128 MiB, HSTS/nosniff/frame headers, request body
-  limit, server header hidden, admin API off. The Basic Auth password is a Compose secret
-  from `./secrets/basic_auth_password` (0600, git-ignored), never an environment variable:
-  create it on the host before first deploy (see `docs/production-checklist.md`).
+  limit, server header hidden, admin API off. The Basic Auth password comes from
+  `./secrets/basic_auth_password` (0600, git-ignored), never an environment variable; `init`
+  generates it when missing.
 
 Networks are split: `adbnet` carries Android ↔ viewer only; `webnet` carries viewer ↔ Caddy;
 Caddy joins `dokploy-network` for Traefik. Caddy therefore cannot reach Android ADB.
@@ -394,7 +429,8 @@ log; `docs/production-checklist.md` the backup/restore, update, rollback and mon
 - `root/magisk/`: container/direct-system Magisk setup, manager installer and init addon
   (activated only when `ROOT_DEVICE=1`).
 - `guest-init`, `export-init`, `probe`: isolated QEMU probe/legacy export helpers for development.
-- `deploy/docker-compose.yml`: Dokploy stack reference (GApps + ws-scrcpy + Caddy).
+- `deploy/docker-compose.yml`: standalone stack (GApps + ws-scrcpy + Caddy).
+- `deploy/docker-compose.dokploy.yml`: Dokploy/Traefik override for the live VPS.
 - `docs/root-cause-and-fixes.md`, `docs/verification.txt`, `docs/production-checklist.md`.
 - `artifacts/`: ignored build outputs and logs; not committed.
 

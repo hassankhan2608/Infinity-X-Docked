@@ -14,8 +14,9 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
 
 - [ ] Viewer and proxy images are digest-pinned in `deploy/docker-compose.yml`
       (`ws-scrcpy-plus:0.9.0@sha256:...`, `caddy:2-alpine@sha256:...`).
-- [ ] The Caddy Basic Auth password is provided as a Compose secret, not an
-      environment variable. Create it on the host once (0600 inside a 0700 dir):
+- [ ] The Caddy Basic Auth password is a mounted file, not an environment
+      variable. The `init` service generates it when missing; to choose your own,
+      create it on the host first (0600 inside a 0700 dir):
   ```bash
   sudo install -d -m 700 "$CODE/secrets"
   openssl rand -base64 24 | tr -d '\n' | sudo tee "$CODE/secrets/basic_auth_password" >/dev/null
@@ -25,17 +26,16 @@ export CODE=/etc/dokploy/compose/hobby-android-ckrxkx/code
   ```
   The compose file references `./secrets/basic_auth_password`; `deploy/secrets/`
   and `deploy/adb/` are git-ignored and must never be committed. Rotate by
-  overwriting the file and recreating only caddy (`docker compose up -d caddy`).
+  overwriting the file and restarting only caddy (`docker restart infinity-caddy`).
   When migrating an existing stack from env-based auth, copy the active password
   into the secret file first (do not invent a new one unless rotating), then
   redeploy; verify caddy `Config.Env` no longer contains `BASIC_AUTH_PASSWORD`
   and the secret file matches the password clients use. A mismatched secret file
   causes 401 while the old container env still works.
-- [ ] Provide regular ADB key files before first `up`: copy the workstation
-      `~/.android/adbkey` and `adbkey.pub` (or generate with `adb keygen`) to
-      `$CODE/adb/adbkey` (0600) and `$CODE/adb/adbkey.pub` (0644). Missing bind
-      source files make Docker create directories, breaking device auth and
-      ws-scrcpy.
+- [ ] ADB keys: `init` generates `$CODE/adb/adbkey` and `adbkey.pub` when missing
+      and keeps existing ones. It authorizes every `$CODE/adb/*.pub`, so add the
+      workstation's `~/.android/adbkey.pub` there as `laptop.pub`. Private keys
+      must be owned by root with mode 0600; `init` enforces this for `adbkey`.
 - [ ] Root stays disabled in production (`ROOT_DEVICE: "${ROOT_DEVICE:-0}"` in
       Compose, default `0`). To enable Magisk for testing, set `ROOT_DEVICE=1` and
       recreate the container; to remove root, set `ROOT_DEVICE=0` and recreate.
