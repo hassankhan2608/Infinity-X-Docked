@@ -41,7 +41,7 @@ services:
         modules="binder_linux
           iptable_filter iptable_mangle iptable_nat iptable_raw ipt_REJECT
           ip6table_filter ip6table_mangle ip6table_nat ip6table_raw ip6t_REJECT
-          xt_bpf xt_comment xt_connmark xt_conntrack xt_limit xt_mark xt_NFLOG
+          xt_addrtype xt_bpf xt_comment xt_connmark xt_conntrack xt_limit xt_mark xt_NFLOG
           xt_owner xt_policy xt_quota xt_state xt_tcpudp xt_TCPMSS xt_u32"
         mkdir -p /etc/modules-load.d /etc/modprobe.d
         [ -e "$$options" ] || echo 'options binder_linux devices=binder,hwbinder,vndbinder' > "$$options"

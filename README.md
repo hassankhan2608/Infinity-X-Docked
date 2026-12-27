@@ -31,7 +31,8 @@ attestation. The bootloader state is reported honestly as unlocked/unverified (`
   the process limit is 4096 because GApps needs more than 2000 processes/threads.
 - ADB public key (`~/.android/adbkey.pub`); the helper mounts it read-only and the container
   copies it into `/data/misc/adb/adb_keys`. The file may list several keys, one per line. Any
-  other client must be approved on the device screen.
+  other client must be approved on the device screen. Starting the container with a key file
+  replaces the whole list, so add a client's key to the file to keep it.
 - **Do not publish ADB on a public interface.**
 
 The kernel must expose `/dev/binderfs` support. Android's `netd` also needs the legacy iptables
@@ -40,7 +41,7 @@ host boot, together with binder:
 
 ```bash
 printf '%s\n' binder_linux ip{,6}table_{filter,mangle,nat,raw} ip{,6}t_REJECT \
-  xt_{bpf,comment,connmark,conntrack,limit,mark,NFLOG,owner,policy,quota,state,tcpudp,TCPMSS,u32} |
+  xt_{addrtype,bpf,comment,connmark,conntrack,limit,mark,NFLOG,owner,policy,quota,state,tcpudp,TCPMSS,u32} |
   sudo tee /etc/modules-load.d/infinity-x.conf
 echo 'options binder_linux devices=binder,hwbinder,vndbinder' | sudo tee /etc/modprobe.d/infinity-x.conf
 sudo systemctl restart systemd-modules-load

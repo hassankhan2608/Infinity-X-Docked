@@ -45,7 +45,7 @@ wait_ready() {
 sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
 # netd restarts forever without these (README, host requirements).
 sudo modprobe -a ip{,6}table_{filter,mangle,nat,raw} ip{,6}t_REJECT \
- xt_{bpf,comment,connmark,conntrack,limit,mark,NFLOG,owner,policy,quota,state,tcpudp,TCPMSS,u32}
+ xt_{addrtype,bpf,comment,connmark,conntrack,limit,mark,NFLOG,owner,policy,quota,state,tcpudp,TCPMSS,u32}
 # init also raises kptr_restrict to 2, which only hides more from the host's users.
 host_sysctls() {
  sudo sysctl kernel.unprivileged_bpf_disabled kernel.sysrq kernel.modprobe kernel.core_pattern \
@@ -80,7 +80,8 @@ adb -s "$serial" exec-out screencap -p > "$out/video.png"
 brightness=$(ffmpeg -loglevel error -i "$out/video.png" -vf crop=1080:560:0:890,scale=1:1:flags=area \
  -pix_fmt gray -f rawvideo - | od -An -tu1 | tr -d ' ')
 echo "boot-test: video picture brightness $brightness"
-(( brightness > 40 ))
+# A correctly drawn test clip averages about 130 here.
+(( brightness > 100 ))
 shell 'input keyevent KEYCODE_HOME'
 
 # A key the container has never seen must not get a shell.
